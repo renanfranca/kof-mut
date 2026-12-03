@@ -2331,6 +2331,7 @@ test "fast JVM commands reaches every project command environment and leaves std
             listOf("true-unset", "true", "<unset>", "-XX:TieredStopAtLevel=1"),
             listOf("true-heap", "true", "-Xmx64m", "-Xmx64m -XX:TieredStopAtLevel=1"),
             listOf("true-level", "true", "-XX:TieredStopAtLevel=4", "-XX:TieredStopAtLevel=4"),
+            listOf("null-heap", "null", "-Xmx64m", "-Xmx64m"),
             listOf("absent-heap", "absent", "-Xmx64m", "-Xmx64m"))
         for (var item in cases) {
             var name = item.get(0)
@@ -2347,7 +2348,7 @@ test "fast JVM commands reaches every project command environment and leaves std
     } finally { assert(Directory(root).delete()) }
 }
 
-test "fast JVM commands keeps literal kof commands redirected and detects every operator family", "fast-jvm", "check-run-b" {
+test "fast JVM commands reaches real kof commands and detects every operator family", "fast-jvm", "check-run-b" {
     var root = runProjectCopy()
     assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc { Bool less(Int a, Int b) { return a < b } Bool equal(Int a, Int b) { return a == b } Bool both(Bool a, Bool b) { return a && b } Bool enabled() { return true } Int sum(Int a, Int b) { return a + b } }\n"))
     assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"families\" { var c = new Calc() assert(!c.less(2, 2)) assert(c.equal(2, 2)) assert(!c.both(true, false)) assert(c.enabled()) assert(c.sum(2, 3) == 5) }"))

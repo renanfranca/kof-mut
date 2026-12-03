@@ -16,7 +16,7 @@ Three behavior tests in `src/test/kof/kofmut/Run.kf`, tag `fast-jvm`; `src/test/
 | --- | --- | --- | --- |
 | rejects every value other than a JSON boolean | `check-run-a` | value `1` did not exit 2 (the key was ignored and the run proceeded) | pass |
 | reaches every project command environment and leaves stdout and report keys unchanged | `check-run-a` | `true-unset: expected -XX:TieredStopAtLevel=1 but saw check <unset>`; the `false` and absent cases already passed | pass |
-| keeps literal kof commands redirected and detects every operator family | `check-run-b` | no command stderr log showed the option | pass |
+| reaches real kof commands and detects every operator family (named "keeps literal kof commands redirected ..." until 2026-12-03) | `check-run-b` | no command stderr log showed the option | pass |
 
 Earlier red attempts failed on defects of the new tests themselves (list concatenation and a nullable literal rejected by Kof, a survivor exit treated as failure, a JSON edit that broke on a trailing newline, a random reportPath suffix compared literally); they were fixed before the recorded red run, and none involved production code.
 
@@ -37,9 +37,15 @@ Focused queues after the change (`.agent/tmp/fast/run-a.log`, `run-b.log`): `che
 
 The coverage guard printed no uncovered file.
 
-## Null probe
+## Null case
 
-No test passes JSON `null`, so it was checked once by hand after the full check: a copy of `fixtures/detected` with `src/test/fixtures/mutation-runner` in `timeout` mode, `"fastJvmCommands": null` and `JAVA_TOOL_OPTIONS=-Xmx64m` exported. The run reached `complete` (exit 1 only because the fixture's single candidate survives, as in the reference run of the application test) and all four commands recorded `-Xmx64m`. The copy was removed afterwards.
+Until 2026-12-03 no test passed JSON `null`, so it was checked once by hand after the full check: a copy of `fixtures/detected` with `src/test/fixtures/mutation-runner` in `timeout` mode, `"fastJvmCommands": null` and `JAVA_TOOL_OPTIONS=-Xmx64m` exported. The run reached `complete` (exit 1 only because the fixture's single candidate survives, as in the reference run of the application test) and all four commands recorded `-Xmx64m`. The copy was removed afterwards.
+
+On 2026-12-03 the application test gained a seventh case, `null-heap` (`"fastJvmCommands": null` with `-Xmx64m` exported, expecting `-Xmx64m`). Absence and `null` decode to the same value, so a production mutant in `fastJvmCommandsEnabled` cannot tell them apart and also breaks the reference run. To show that the new case observes `null` itself, a temporary mutant in `validateConfigShape` rejected only the raw text `"fastJvmCommands":null`: `kof test Run.kf --tag fast-jvm` then failed only the application test, on the refused report destination (`.agent/tmp/fast/null-mutant.log`). The mutant was reverted.
+
+The same day the third test was renamed to "fast JVM commands reaches real kof commands and detects every operator family". Under `with-kof-070` the `kof` on PATH is already 0.7.0, so a passing run does not prove the literal `kof` redirection; that stays covered by the existing redirection tests, as the plan states.
+
+After both test changes: `check-run-a` 0 failed of 27 and `check-run-b` 0 failed of 26 (`.agent/tmp/fast/adjust-run-a.log`, `adjust-run-b.log`). The full `./scripts/check` was not rerun for these test only changes.
 
 ## SiFuture measurement
 
@@ -80,7 +86,7 @@ SiFuture preserved: `git status --porcelain` empty before and after; manifest `2
 | Criterion | Source of the expectation | Command and observation | Result |
 | --- | --- | --- | --- |
 | Rejection of `1`, `0`, `"true"`, `[]`, `{}`, `1.0` with exit 2, no `reportPath=`, no command, no `.kof-mut`, bytes and modes kept | plan Milestone 1; same contract as `maxParallelMutants` in `docs/cli.md` | `kof test Run.kf --tag check-run-a` | pass |
-| Absent, `null`, `false` keep the inherited value; `true` sets, appends or respects an explicit level; at least four commands; stdout and report keys unchanged | plan Milestone 1 examples | same | pass for the six combinations the plan lists; `null` is not one of them, see "Null probe" |
+| Absent, `null`, `false` keep the inherited value; `true` sets, appends or respects an explicit level; at least four commands; stdout and report keys unchanged | plan Milestone 1 examples | same | pass for the six combinations the plan lists plus `null-heap`, added on 2026-12-03, see "Null case" |
 | Real `kof` commands keep their redirection and the option reaches them | plan Milestone 1, `Evidence.kf` `executeCommand` | `kof test Run.kf --tag check-run-b` | pass |
 | Docs in both languages at the same places | plan Milestone 2 | field row, null exception sentence and paragraph after "Commands run as argv"; example JSON unchanged; `git diff --check` clean | pass |
 | Identity, applied, no new limitation, SiFuture preserved | plan Milestone 3, `jvm-short-commands.md` | tables above | pass |

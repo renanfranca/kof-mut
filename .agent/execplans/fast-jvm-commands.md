@@ -185,7 +185,8 @@ Acceptance, with sources:
 - [x] Milestone 1 (2026-11-24): three tests tagged `fast-jvm` red then green; `check-run-a` 27 of 27 and `check-run-b` 26 of 26 pass. Production edits in `JsonShape.kf`, `Inputs.kf`, `Evidence.kf`, `Run.kf`.
 - [x] Milestone 2 (2026-11-24): field row, null exception sentence and usage paragraph in both CLI docs; `git diff --check` clean. The example JSON was left unchanged.
 - [x] Milestone 3 (2026-11-24): three clean runs per configuration and file, none discarded; identity, applied, no new limitation and SiFuture preservation pass; F takes 62.8% (Meteor) and 61.6% (BossShot) of A.
-- [x] Final validation and record (2026-11-24): `./scripts/check` exit 0; record in `.agent/validation/fast-jvm-commands.md`, linked from `.agent/README.md`. JSON `null` has no automated test and was checked once by hand (recorded there).
+- [x] Final validation and record (2026-11-24): `./scripts/check` exit 0; record in `.agent/validation/fast-jvm-commands.md`, linked from `.agent/README.md`. JSON `null` had no automated test and was checked once by hand (recorded there).
+- [x] Review follow up (2026-12-03): the application test gained the `null-heap` case, shown to observe `null` with a temporary mutant; the third test was renamed to "fast JVM commands reaches real kof commands and detects every operator family", since it does not prove the redirection; `check-run-a` 27 of 27 and `check-run-b` 26 of 26 pass. Full check not rerun.
 
 ## Decisions
 
