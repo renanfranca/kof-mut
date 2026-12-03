@@ -259,9 +259,15 @@ for item in report["mutants"] + report["discardedCandidates"]:
             print(os.path.dirname(evidence[start + len(marker):stop]))
             sys.exit(0)
 ' "$evidence/report.json")
-    if [[ -n "$run_logs" && -f "$run_logs/timings.tsv" ]]; then
-        cp -- "$run_logs/timings.tsv" "$evidence/timings.tsv"
+    if [[ -n "$run_logs" && -d "$run_logs" && "$(basename -- "$run_logs")" == "run-$run_id-"* ]]; then
+        mv -- "$run_logs" "$evidence/command-logs"
         printf 'runLogs\t%s\n' "$run_logs" >> "$evidence/environment.tsv"
+        printf 'commandLogs\t%s\n' "$evidence/command-logs" >> "$evidence/environment.tsv"
+        if [[ -f "$evidence/command-logs/timings.tsv" ]]; then
+            cp -- "$evidence/command-logs/timings.tsv" "$evidence/timings.tsv"
+        fi
+    else
+        echo "measure-run: run $run has no command logs to keep; see $evidence" >&2
     fi
     tail -n 1 -- "$table"
 done

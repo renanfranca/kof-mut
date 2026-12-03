@@ -2,6 +2,7 @@
 set -euo pipefail
 KOF_MUT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd -- "$KOF_MUT_ROOT"
+./scripts/prune-scratch "$KOF_MUT_ROOT/.agent/tmp" 7
 IFS= read -r KOF_MUT_CHECK_ID < /proc/sys/kernel/random/uuid
 KOF_MUT_CHECK_OBSERVATIONS="$KOF_MUT_ROOT/.agent/tmp/check-$KOF_MUT_CHECK_ID"
 mkdir -p -- "$KOF_MUT_CHECK_OBSERVATIONS"
