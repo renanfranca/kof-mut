@@ -1,0 +1,61 @@
+# KofMut performance on SiFuture
+
+What the measurements of 2026-11-23 to 2026-12-03 established, for anyone planning the next performance change. Measured with Kof 0.7.0 on SiFuture `15f8f4a`, its `kof-mut.json` (`maxParallelMutants: 4`, `commandTimeoutMs: 30000`), on an Intel Core i9-14900HX (32 threads) under Linux. The full records are in the tag `agent-records-2026-12` (`git show agent-records-2026-12:.agent/validation/<name>.md`): `stop-budget-performance`, `jvm-short-commands`, `fast-jvm-commands`.
+
+## Where the time goes
+
+Per candidate, from the per phase `timings.tsv` that KofMut writes next to each run's logs (78 Meteor candidates):
+
+| Phase | Share of candidate time |
+| --- | ---: |
+| `checkCommand` | 36.9% |
+| `testCommand` | 62.5% |
+| KofMut itself (lock wait, prepare, validate, release, remove) | 0.6% to 0.7% |
+
+- Four slots give a 3.8 to 4.0 speedup, so the slots do run in parallel.
+- Each command is much slower inside a run than alone (Meteor check 7.7 s against 1.7 s, test 12.8 s against 3.0 s): four concurrent Kof JVMs load 24 to 26 of 32 threads, and the CPU reaches 91 to 94 °C and throttles.
+- Consequence: work inside KofMut (the global lock, release polling) can save at most about 1%. Only less work per project command pays off.
+
+## Results so far
+
+Clean runs, median `reportDurationMs`, `budgetMs: 0`:
+
+| Configuration | Meteor (26 mutants) | BossShot (16 mutants) |
+| --- | ---: | ---: |
+| Default (A), `balanced` power profile | 59.6 to 60.7 s | 38.4 to 38.6 s |
+| `"fastJvmCommands": true` (F), `balanced` | 37.4 s (62.8% of A) | 23.6 s (61.6% of A) |
+| The same option through an `env` prefix (C), `balanced` | 37.5 s (61.8%) | 23.6 s (61.0%) |
+| C under the `performance` profile | 31.5 s | 20.0 s |
+
+- `fastJvmCommands` (`-XX:TieredStopAtLevel=1` in `JAVA_TOOL_OPTIONS`) halves each `check` and cuts each `test` to about 58%. It also stopped the throttling under `balanced`.
+- The `performance` power profile gains another 10% to 16%, but every run then reaches 94 to 100 °C and throttles. Fans at full speed gain only about 3%, less than the spread between sessions.
+- `balanced-performance` (EPP `balance_performance`) behaves like `balanced`.
+
+## Identity check
+
+Every A, C and F run produced the same sorted `id<TAB>status<TAB>phase` list. On SiFuture `15f8f4a`, the sha256 of `states.tsv` from `scripts/measure-run` is:
+
+- Meteor: `8ade86979bba9d1ff6ee48aa40b9da4f87a8e3099910a3df9edd7db4279d03ee` (26 candidates, all Killed);
+- BossShot: `48b239e64e1be1b72602bb9092a8e182e41c3a2a4768a6e21510283a5f762931` (16 candidates, all Killed).
+
+A performance change that keeps these hashes on that commit keeps every mutant's state and phase. On another SiFuture commit, compare the change against an unchanged KofMut instead.
+
+## How to measure
+
+- `scripts/measure-run <launcher> <project> <config> <scope> <budgetMs> <runs> <out>` writes one `runs.tsv` row per run, a `states.tsv` per run and a per second machine monitor. It never writes inside the project.
+- Use only clean runs: `foreignCoreMax` under 1, meaning no other process used a full core during the run. An IDE indexing or another agent session doubled run times (BossShot 75 s against 38 s), and the one minute load average did not detect it.
+- Alternate the configurations run by run, close the IDE and other sessions, and record the power profile (`powerprofilesctl get`).
+- Record the project's `git status --porcelain` and a file manifest before and after, to prove the project was not modified.
+
+## Paths ruled out by the numbers
+
+- Taking work out of the global lock, or skipping release polling: at most about 1%.
+- `maxParallelMutants` above 4: the CPU is already saturated and throttling. It would also need a new versioned contract.
+- Selecting tests by import graph: 24 of SiFuture's 30 test modules mention `Meteor`.
+
+## Next candidates
+
+- Compile once and run many mutants (mutant schemata: every mutation in one build, an environment variable selects which one is active). This would remove most of the `check` share.
+- Kof features that cut test work: stop at the first failure, per test coverage, a test name filter, JSON test output.
+
+Measure before deciding, with the method above.
