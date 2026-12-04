@@ -1229,3 +1229,53 @@ test "check observer forwards TERM and keeps its samples", "check-observer", "ch
         cliCleanup(project, completed)
     }
 }
+
+void scratchTree(String scratch, String commands) {
+    var built = process.run("/bin/bash", "-c", "set -e; aged() { local minutes=$1; shift; touch -d \"@$(( $(date +%s) - minutes * 60 ))\" -- \"$@\"; }; mkdir -p \"$1\"; cd \"$1\"; " + commands, "scratch", scratch)
+    cliAssertEvidence(built.exitCode == 0, "scratch tree not built: " + built.stderr)
+}
+
+void scratchPrune(String project, String scratch) {
+    var pruned = process.run(project + "/scripts/prune-scratch", scratch, "7")
+    cliAssertEvidence(pruned.exitCode == 0, "prune failed: " + pruned.stdout + pruned.stderr)
+}
+
+test "scratch prune removes entries older than its age and keeps newer entries, containers and perf", "scratch-prune", "check-cli-a" {
+    var project = disposableProject()
+    var scratch = project + "/scratch"
+    var completed = false
+    try {
+        scratchTree(scratch, "mkdir -p run-old/logs run-new install/journey-old/kof install/journey-new perf/data-old; touch notes-old.txt; aged 11520 run-old install/journey-old notes-old.txt; aged 1440 run-new install/journey-new; aged 43200 perf/data-old perf install")
+
+        scratchPrune(project, scratch)
+
+        assert(Directory(scratch + "/run-new").exists(), "expected: run-new kept")
+        assert(Directory(scratch + "/install").exists(), "expected: the install container kept although old")
+        assert(Directory(scratch + "/install/journey-new").exists(), "expected: install/journey-new kept")
+        assert(Directory(scratch + "/perf/data-old").exists(), "expected: perf/data-old kept although old")
+        assert(!Directory(scratch + "/run-old").exists(), "expected: run-old removed")
+        assert(!Directory(scratch + "/install/journey-old").exists(), "expected: install/journey-old removed")
+        assert(!File(scratch + "/notes-old.txt").exists(), "expected: notes-old.txt removed")
+        completed = true
+    } finally { cliCleanup(project, completed) }
+}
+
+test "scratch prune measures its age in minutes, removes read only entries and accepts a missing directory", "scratch-prune", "check-cli-b" {
+    var project = disposableProject()
+    var scratch = project + "/scratch"
+    var completed = false
+    try {
+        scratchTree(scratch, "mkdir -p almost-old just-old m3f/almost-old m3f/just-old readonly-old/inner; touch readonly-old/inner/file; aged 10020 almost-old m3f/almost-old; aged 10140 just-old m3f/just-old; aged 11520 readonly-old/inner readonly-old; chmod -R a-w readonly-old")
+
+        scratchPrune(project, scratch)
+        scratchPrune(project, project + "/missing scratch")
+
+        assert(Directory(scratch + "/almost-old").exists(), "expected: an entry 6 days 23 hours old kept")
+        assert(Directory(scratch + "/m3f/almost-old").exists(), "expected: m3f/almost-old kept")
+        assert(!Directory(scratch + "/just-old").exists(), "expected: an entry 7 days 1 hour old removed")
+        assert(!Directory(scratch + "/m3f/just-old").exists(), "expected: m3f/just-old removed")
+        assert(!Directory(scratch + "/readonly-old").exists(), "expected: a read only old entry removed")
+        assert(!Directory(project + "/missing scratch").exists(), "expected: a missing directory stays missing")
+        completed = true
+    } finally { cliCleanup(project, completed) }
+}

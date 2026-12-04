@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if (( $# != 2 )) || [[ ! "$2" =~ ^[0-9]+$ ]]; then
+    echo "usage: prune-scratch <directory> <days>" >&2
+    exit 2
+fi
+scratch=$1
+age_minutes=$(( $2 * 24 * 60 ))
+containers=(install m3 m3f m6)
+[[ -d "$scratch" ]] || exit 0
+
+remove_entry() {
+    [[ -L "$1" ]] || chmod -R u+w -- "$1" 2>/dev/null || true
+    rm -rf -- "$1" 2>/dev/null || true
+    if [[ -e "$1" || -L "$1" ]]; then
+        echo "prune-scratch: could not remove $1" >&2
+        return 1
+    fi
+}
+
+remove_old_children() {
+    local directory=$1 entry status=0
+    shift
+    while IFS= read -r -d '' entry; do
+        remove_entry "$entry" || status=1
+    done < <(find "$directory" -mindepth 1 -maxdepth 1 "$@" -mmin "+$age_minutes" -print0)
+    return "$status"
+}
+
+kept=(-not -name perf)
+for container in "${containers[@]}"; do kept+=(-not -name "$container"); done
+status=0
+remove_old_children "$scratch" "${kept[@]}" || status=1
+for container in "${containers[@]}"; do
+    [[ -d "$scratch/$container" && ! -L "$scratch/$container" ]] || continue
+    remove_old_children "$scratch/$container" || status=1
+done
+exit "$status"

@@ -4,7 +4,7 @@ Current state for maintainers and agents. Product documentation starts at [READM
 
 ## Validate
 
-`./scripts/check` is the validation entry point. It runs the test suites as parallel queues plus a coverage guard that fails when the queue tags do not cover every test of a file, and takes about 17 minutes. Focused runs: `kof test src/test/kof/kofmut/Run.kf --tag check-run-a` (or another queue tag).
+`./scripts/check` is the validation entry point. It runs the test suites as parallel queues plus a coverage guard that fails when the queue tags do not cover every test of a file, and takes about 17 minutes. Each check first removes scratch entries under `.agent/tmp/` older than 7 days, never touching `perf/`; an entry it cannot remove is reported and does not stop the check; run `scripts/prune-scratch .agent/tmp 7` to do the same by hand. Focused runs: `kof test src/test/kof/kofmut/Run.kf --tag check-run-a` (or another queue tag).
 
 ## Kof compatibility
 

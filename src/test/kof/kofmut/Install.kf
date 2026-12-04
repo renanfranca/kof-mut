@@ -94,6 +94,13 @@ InstallJourney installJourney() {
     return InstallJourney(base, checkout, base + "/user prefix", toolchain, located.stdout.trim())
 }
 
+void removeJourney(InstallJourney journey) {
+    var writable = process.run("chmod", "-R", "u+w", journey.base)
+    installAssertEvidence(writable.exitCode == 0, "restore write permission on " + journey.base + ": " + writable.stderr)
+    Directory(journey.base).delete()
+    installAssertEvidence(!Directory(journey.base).exists(), "install journey not removed: " + journey.base)
+}
+
 List<String> installEnvironment(InstallJourney journey) {
     return listOf("/usr/bin/env", "PATH=" + journey.toolchain + ":" + System.getenv("PATH"), "KOF_MUT_TEST_KOF=" + journey.kof, "KOF_MUT_TEST_LOG=" + journey.base + "/builds.log")
 }
@@ -182,6 +189,7 @@ test "a prepared installed round uses one work JVM after checkout removal", "sta
         assert(preservationInventory(journey.prefix + "/share") == before)
         assert(preservationInventory(project) == projectBefore)
     } finally { assert(process.run("chmod", "-R", "u+w", journey.prefix + "/share").exitCode == 0) }
+    removeJourney(journey)
 }
 
 test "readiness retains both leases and cancellation cannot admit evaluation", "startup-optimization", "startup-transition", "check-install-c" {
@@ -226,6 +234,7 @@ test "readiness retains both leases and cancellation cannot admit evaluation", "
     }
     var retry = shell.runWith(command, journey.base, mapOf("KOF_MUT_TEST_COMPILE", "refuse"))
     installAssertEvidence(retry.exitCode == 3 && !retry.stderr.contains("checking compatibility"), retry.stdout + retry.stderr)
+    removeJourney(journey)
 }
 
 test "a prepared invocation retains the original ninety second preparation deadline", "startup-optimization", "startup-deadline", "check-install-c" {
@@ -260,6 +269,7 @@ test "a prepared invocation retains the original ninety second preparation deadl
     }
     var retry = shell.runWith(command, journey.base, mapOf("KOF_MUT_TEST_COMPILE", "refuse"))
     installAssertEvidence(retry.exitCode == 3, retry.stdout + retry.stderr)
+    removeJourney(journey)
 }
 
 test "confirmed evaluation with budget zero can exceed ninety seconds", "startup-optimization", "startup-unbounded", "check-install-b" {
@@ -289,6 +299,7 @@ test "confirmed evaluation with budget zero can exceed ninety seconds", "startup
     var duration = json.decode<StartupDuration>(installText(report))
     assert(duration.durationMs > 90000)
     println("confirmed evaluation engineMs=" + duration.durationMs + " monotonicMs=" + (System.nanoTime() - started) / 1000000 + " wallMs=" + (System.currentTimeMillis() - wall))
+    removeJourney(journey)
 }
 
 record StartupDuration(Long durationMs)
@@ -318,6 +329,7 @@ test "installed commands and evaluation survive removal of the checkout", "insta
     assert(runFollowsSelectedKofWithProjectEnvironment.stdout.contains("Killed"))
     assert(File(journey.base + "/builds.log").readText() == "build\n")
     assert(File(journey.prefix + "/state/kof-mut").isDirectory())
+    removeJourney(journey)
 }
 
 test "uninstall removes owned files after checkout removal and preserves user files and logs", "uninstall", "check-install-b" {
@@ -347,6 +359,7 @@ test "uninstall removes owned files after checkout removal and preserves user fi
     assert(File(journey.prefix + "/state/kof-mut/logs/user.log").readText() == "keep logs")
     assert(File(journey.base + "/report.json").readText() == "keep report")
     assert(File(journey.kof).isFile())
+    removeJourney(journey)
 }
 
 test "failed preparation preserves A and activation of B preserves an active A evaluation", "update", "check-install-c" {
@@ -413,6 +426,7 @@ test "failed preparation preserves A and activation of B preserves an active A e
         if (running.isAlive()) { running.destroy(); running.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
         stopRunnerGroupLeftActive(log)
     }
+    removeJourney(journey)
 }
 
 test "INT and TERM stop installer children before and after emission and permit recovery", "update", "check-install-a" {
@@ -471,6 +485,7 @@ test "INT and TERM stop installer children before and after emission and permit 
         if (independent.isAlive()) { independent.destroy(); independent.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
         stopRunnerGroupLeftActive(log)
     }
+    removeJourney(journey)
 }
 
 test "early INT and TERM cancel both unregistered children and children awaiting setsid", "m5-fixes", "update", "check-install-c" {
@@ -550,6 +565,7 @@ test "early INT and TERM cancel both unregistered children and children awaiting
         if (independent.isAlive()) { independent.destroy(); independent.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
         stopRunnerGroupLeftActive(log)
     }
+    removeJourney(journey)
 }
 
 test "checkout changes after compilation refuse mixed VERSION and code then stable B installs", "m5-fixes", "update", "package", "check-install-b" {
@@ -596,6 +612,7 @@ test "checkout changes after compilation refuse mixed VERSION and code then stab
     var nowB = process.run(journey.prefix + "/bin/kof-mut", "--version")
     installAssertEvidence(nowB.exitCode == 0 && nowB.stdout == "KofMut 0.1.0-B B\n", nowB.stdout + nowB.stderr)
     assert(installText(journey.prefix + "/share/kof-mut/current/NOTICE") == installText(journey.checkout + "/NOTICE"))
+    removeJourney(journey)
 }
 
 test "a warm compiled image remains bound to the captured checkout inputs", "m5-fixes", "update", "package", "check-install-b" {
@@ -634,6 +651,7 @@ test "a warm compiled image remains bound to the captured checkout inputs", "m5-
     installAssertEvidence(retry.exitCode == 0, retry.stdout + retry.stderr)
     var nowB = process.run(journey.prefix + "/bin/kof-mut", "--version")
     assert(nowB.exitCode == 0 && nowB.stdout == "KofMut 0.1.0-B B\n")
+    removeJourney(journey)
 }
 
 test "final package validation detects content and file set changes while stable packages reuse compilation", "m5-fixes", "update", "package", "check-install-a" {
@@ -706,6 +724,7 @@ test "final package validation detects content and file set changes while stable
         installAssertEvidence(repeated.exitCode == 0, repeated.stdout + repeated.stderr)
         assert(new java.io.File(journey.prefix + "/share/kof-mut/current").getCanonicalPath() == release)
     }
+    removeJourney(journey)
 }
 
 test "checkout changes before bootstrap capture refuse incomplete or stale compilation inputs", "m5-fixes", "update", "package", "package-capture", "check-install-a" {
@@ -747,6 +766,7 @@ test "checkout changes before bootstrap capture refuse incomplete or stale compi
         var now = process.run(journey.prefix + "/bin/kof-mut", "--version")
         assert(now.exitCode == 0 && now.stdout == "KofMut " + version + "\n")
     }
+    removeJourney(journey)
 }
 
 test "missing incompatible or contradictory installation context cannot authorize publication", "m5-fixes", "install", "package", "package-context", "check-install-c" {
@@ -774,6 +794,7 @@ test "missing incompatible or contradictory installation context cannot authoriz
     var retry = shell.runWith(command, journey.base, mapOf())
     installAssertEvidence(retry.exitCode == 0, retry.stdout + retry.stderr)
     assert(new java.io.File(journey.prefix + "/share/kof-mut/current").getCanonicalPath() == previous)
+    removeJourney(journey)
 }
 
 test "damaged entry fails explicitly and reinstall repairs without replacing the old image", "update", "compatibility", "compatibility-integrity", "startup-optimization", "check-install-c" {
@@ -806,6 +827,7 @@ test "damaged entry fails explicitly and reinstall repairs without replacing the
     var uninstalled = process.run(executable, "uninstall")
     installAssertEvidence(uninstalled.exitCode == 0, uninstalled.stdout + uninstalled.stderr)
     assert(installText(damaged) == "damaged class", "modified managed files must be preserved")
+    removeJourney(journey)
 }
 
 test "invalid management inputs and ownership never authorize replacement or removal", "install", "check-install-c" {
@@ -849,6 +871,7 @@ test "invalid management inputs and ownership never authorize replacement or rem
     assert(foreignUninstall.exitCode == 2 && foreignReinstall.exitCode == 2)
     assert(installText(journey.prefix + "/bin/kof-mut") == "another foreign command")
     assert(installText(receiptPath) == receipt)
+    removeJourney(journey)
 }
 
 test "identical inputs reuse the image and concurrent updates publish complete matching versions", "update", "check-install-a" {
@@ -919,6 +942,7 @@ test "identical inputs reuse the image and concurrent updates publish complete m
         if (firstUpdate.isAlive()) { firstUpdate.destroy(); firstUpdate.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
         if (secondUpdate.isAlive()) { secondUpdate.destroy(); secondUpdate.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
     }
+    removeJourney(journey)
 }
 
 test "default prefix requires absolute nonempty HOME while explicit prefixes and help do not", "m5-fixes", "install", "home", "check-install-b" {
@@ -956,6 +980,7 @@ test "default prefix requires absolute nonempty HOME while explicit prefixes and
         assert(names.size == 1 && names.get(0) == "explicit prefix")
     }
     assert(installText(journey.base + "/builds.log") == "build\n")
+    removeJourney(journey)
 }
 
 test "default prefix uses the selected HOME and all installed help forms describe management", "install", "check-install-c" {
@@ -983,6 +1008,7 @@ test "default prefix uses the selected HOME and all installed help forms describ
     assert(shortHelp.stdout == empty.stdout && longHelp.stdout == empty.stdout)
     var source = process.run(journey.checkout + "/bin/kof-mut", "uninstall")
     assert(source.exitCode == 2, "source mode retains its original command contract")
+    removeJourney(journey)
 }
 
 test "installed entry preserves exact argv cwd environment and exit without checkout", "install", "launch-arguments", "check-install-b" {
@@ -1015,6 +1041,7 @@ test "installed entry preserves exact argv cwd environment and exit without chec
     assert(observed.cwd == caller && observed.environment == "env 😀 value", "expected: observed.cwd == caller && observed.environment == \"env 😀 value\"")
     assert(!File(caller + "/INJECTED").exists(), "expected: !File(caller + \"/INJECTED\").exists()")
     assert(installText(journey.base + "/builds.log") == "build\n", "expected: installText(journey.base + \"/builds.log\") == \"build\\n\"")
+    removeJourney(journey)
 }
 
 test "an unusable selected Kof stops before project commands and valid PATH recovers", "install", "compatibility", "check-install-b" {
@@ -1052,6 +1079,7 @@ test "an unusable selected Kof stops before project commands and valid PATH reco
         if (running.isAlive()) { running.destroy(); running.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
         stopRunnerGroupLeftActive(log)
     }
+    removeJourney(journey)
 }
 
 test "a read only application writes logs to state and refuses log destinations inside inputs", "install", "check-install-b" {
@@ -1090,6 +1118,7 @@ test "a read only application writes logs to state and refuses log destinations 
         assert(!File(marker).exists())
         assert(process.run("find", overlapping + "/logs", overlapping + "/tests", "-type", "f", "-printf", "%m %p\n", "-exec", "sha256sum", "{}", ";").stdout == inputBefore)
     } finally { assert(process.run("chmod", "-R", "u+w", release).exitCode == 0) }
+    removeJourney(journey)
 }
 
 test "reinstallation preserves an unowned release directory instead of claiming or blocking it", "uninstall", "check-install-a" {
@@ -1113,6 +1142,7 @@ test "reinstallation preserves an unowned release directory instead of claiming 
     assert(installText(journey.base + "/builds.log") == "build\n")
     var version = process.run(journey.prefix + "/bin/kof-mut", "--version")
     assert(version.exitCode == 0 && version.stdout == "KofMut 0.1.0\n")
+    removeJourney(journey)
 }
 
 test "the first installed invocation refuses overlapping logs without creating files in inputs", "install-output", "state-preservation", "check-install-c" {
@@ -1138,6 +1168,7 @@ test "the first installed invocation refuses overlapping logs without creating f
     assert(refused.stdout.contains("log destination overlaps"))
     assert(!File(marker).exists())
     assert(process.run("find", project, "-type", "f", "-printf", "%m %p\n", "-exec", "sha256sum", "{}", ";").stdout == before, "even coordination must not create new project input files")
+    removeJourney(journey)
 }
 
 record CompatibilityVersion(String kof)
@@ -1201,6 +1232,7 @@ test "runtime sources survive checkout and build dependency removal and follow P
     assert(installText(journey.base + "/next-builds.log") == "build\nbuild\n", "expected: installText(journey.base + \"/next-builds.log\") == \"build\\nbuild\\n\"")
     assert(File(journey.prefix + "/state/kof-mut/compatibility").isDirectory(), "expected: File(journey.prefix + \"/state/kof-mut/compatibility\").isDirectory()")
     assert(!File(release + "/build").exists(), "expected: !File(release + \"/build\").exists()")
+    removeJourney(journey)
 }
 
 test "a read only package rebuilds generated cache and diagnoses changed runtime sources", "compatibility", "compatibility-diagnostics", "compatibility-state-errors", "startup-optimization", "check-install-a" {
@@ -1266,6 +1298,7 @@ test "a read only package rebuilds generated cache and diagnoses changed runtime
     assert(installText(release + "/unknown.txt") == "preserve unknown", "expected: installText(release + \"/unknown.txt\") == \"preserve unknown\"")
     assert(File(journey.base + "/reports").isDirectory(), "expected: File(journey.base + \"/reports\").isDirectory()")
     assert(File(journey.prefix + "/state/kof-mut/compatibility").isDirectory(), "expected: File(journey.prefix + \"/state/kof-mut/compatibility\").isDirectory()")
+    removeJourney(journey)
 }
 
 record MigrationDependency(String version, String javaVersion, String kof, String java, String jar, List<CompatibilityReceiptFile> contents)
@@ -1300,11 +1333,17 @@ test "schemaVersion 1 receipts remain owned unchanged across a schemaVersion 2 u
     installAssertEvidence(uninstalled.exitCode == 0, uninstalled.stdout + uninstalled.stderr)
     assert(installText(previous + "/unknown.txt") == "keep legacy unknown", "expected: installText(previous + \"/unknown.txt\") == \"keep legacy unknown\"")
     assert(!File(journey.prefix + "/bin/kof-mut").exists(), "expected: !File(journey.prefix + \"/bin/kof-mut\").exists()")
+    removeJourney(journey)
 }
 
 void installAssertEvidence(Bool condition, String evidence) {
     if (!condition) { println(evidence) }
     assert(condition, "behavior failed; see evidence above")
+}
+
+void removeDistributionCopy(String distribution) {
+    Directory(distribution).delete()
+    installAssertEvidence(!Directory(distribution).exists(), "copied Kof distribution not removed: " + distribution)
 }
 
 test "uninstall cannot cross the handoff before the application acquires its JVM lease", "compatibility", "compatibility-lease", "startup-optimization", "check-install-b" {
@@ -1313,29 +1352,32 @@ test "uninstall cannot cross the handoff before the application acquires its JVM
     installAssertEvidence(installed.exitCode == 0, installed.stdout + installed.stderr)
     var info = json.decode<InstallKofInfo>(process.run("kof", "info", "--json").stdout)
     var distribution = journey.base + "/handoff Kof"
-    assert(process.run("cp", "-a", "--reflink=auto", info.install, distribution).exitCode == 0, "expected: process.run(\"cp\", \"-a\", \"--reflink=auto\", info.install, distribution).exitCode == 0")
-    var java = distribution + "/jdk/bin/java"
-    assert(File(java).writeText("#!/bin/bash\nfor argument in \"$@\"; do\n if [[ \"$argument\" == kofmut.launch.CompatibilityApplication && -n \"${KOF_MUT_APP_BARRIER:-}\" ]]; then\n  printf '%s\\n' \"$$\" > \"$KOF_MUT_APP_BARRIER\"\n  while [[ ! -f \"$KOF_MUT_APP_BARRIER.continue\" ]]; do /bin/sleep 0.02; done\n fi\ndone\nexec \"" + info.install + "/jdk/bin/java\" \"$@\"\n"), "expected: File(java).writeText(\"#!/bin/bash\\nfor argument in \\\"$@\\\"; do\\n if [[ \\\"$argument\\\" == kofmut.launch.CompatibilityApplication && -n \\\"${KOF_MUT_APP_BARRIER:-}\\\" ]]; then\\n printf '%s\\\\n' \\\"$$\\\" > \\\"$KOF_MUT_APP_BARRIER\\\"\\n while [[ ! -f \\\"$KOF_MUT_APP_BARRIER.continue\\\" ]]; do /bin/sleep 0.02; done\\n fi\\ndone\\nexec \\\"\" + info.install + \"/jdk/bin/java\\\" \\\"$@\\\"\\n\")")
-    var ready = journey.base + "/application-handoff"
-    var running = startInstallCommand(listOf("/usr/bin/env", "PATH=" + distribution + "/bin:" + System.getenv("PATH"), "KOF_MUT_APP_BARRIER=" + ready, journey.prefix + "/bin/kof-mut", "--version"), journey.base + "/handoff")
-
     try {
-        installReady(ready, running)
-        var removed = process.run(journey.prefix + "/bin/kof-mut", "uninstall")
-        assert(removed.exitCode == 2, "an invocation is active throughout its handoff")
-        assert(removed.stderr.contains("installed execution is active"), "expected: removed.stderr.contains(\"installed execution is active\")")
-        assert(File(journey.prefix + "/bin/kof-mut").exists(), "expected: File(journey.prefix + \"/bin/kof-mut\").exists()")
-        assert(File(ready + ".continue").writeText("go"), "expected: File(ready + \".continue\").writeText(\"go\")")
-        assert(running.waitFor(10000 as Long, TimeUnit.MILLISECONDS), "expected: running.waitFor(10000 as Long, TimeUnit.MILLISECONDS)")
-        assert(running.exitValue() == 0, "expected: running.exitValue() == 0")
-        assert(installText(journey.base + "/handoff.stdout") == "KofMut 0.1.0\n", "expected: installText(journey.base + \"/handoff.stdout\") == \"KofMut 0.1.0\\n\"")
-    } finally {
-        File(ready + ".continue").writeText("release")
-        if (running.isAlive()) { running.destroy(); running.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
-        if (running.isAlive()) { running.destroyForcibly() }
-    }
-    var retry = process.run(journey.prefix + "/bin/kof-mut", "uninstall")
-    installAssertEvidence(retry.exitCode == 0, retry.stdout + retry.stderr)
+        assert(process.run("cp", "-a", "--reflink=auto", info.install, distribution).exitCode == 0, "expected: process.run(\"cp\", \"-a\", \"--reflink=auto\", info.install, distribution).exitCode == 0")
+        var java = distribution + "/jdk/bin/java"
+        assert(File(java).writeText("#!/bin/bash\nfor argument in \"$@\"; do\n if [[ \"$argument\" == kofmut.launch.CompatibilityApplication && -n \"${KOF_MUT_APP_BARRIER:-}\" ]]; then\n  printf '%s\\n' \"$$\" > \"$KOF_MUT_APP_BARRIER\"\n  while [[ ! -f \"$KOF_MUT_APP_BARRIER.continue\" ]]; do /bin/sleep 0.02; done\n fi\ndone\nexec \"" + info.install + "/jdk/bin/java\" \"$@\"\n"), "expected: File(java).writeText(\"#!/bin/bash\\nfor argument in \\\"$@\\\"; do\\n if [[ \\\"$argument\\\" == kofmut.launch.CompatibilityApplication && -n \\\"${KOF_MUT_APP_BARRIER:-}\\\" ]]; then\\n printf '%s\\\\n' \\\"$$\\\" > \\\"$KOF_MUT_APP_BARRIER\\\"\\n while [[ ! -f \\\"$KOF_MUT_APP_BARRIER.continue\\\" ]]; do /bin/sleep 0.02; done\\n fi\\ndone\\nexec \\\"\" + info.install + \"/jdk/bin/java\\\" \\\"$@\\\"\\n\")")
+        var ready = journey.base + "/application-handoff"
+        var running = startInstallCommand(listOf("/usr/bin/env", "PATH=" + distribution + "/bin:" + System.getenv("PATH"), "KOF_MUT_APP_BARRIER=" + ready, journey.prefix + "/bin/kof-mut", "--version"), journey.base + "/handoff")
+
+        try {
+            installReady(ready, running)
+            var removed = process.run(journey.prefix + "/bin/kof-mut", "uninstall")
+            assert(removed.exitCode == 2, "an invocation is active throughout its handoff")
+            assert(removed.stderr.contains("installed execution is active"), "expected: removed.stderr.contains(\"installed execution is active\")")
+            assert(File(journey.prefix + "/bin/kof-mut").exists(), "expected: File(journey.prefix + \"/bin/kof-mut\").exists()")
+            assert(File(ready + ".continue").writeText("go"), "expected: File(ready + \".continue\").writeText(\"go\")")
+            assert(running.waitFor(10000 as Long, TimeUnit.MILLISECONDS), "expected: running.waitFor(10000 as Long, TimeUnit.MILLISECONDS)")
+            assert(running.exitValue() == 0, "expected: running.exitValue() == 0")
+            assert(installText(journey.base + "/handoff.stdout") == "KofMut 0.1.0\n", "expected: installText(journey.base + \"/handoff.stdout\") == \"KofMut 0.1.0\\n\"")
+        } finally {
+            File(ready + ".continue").writeText("release")
+            if (running.isAlive()) { running.destroy(); running.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+            if (running.isAlive()) { running.destroyForcibly() }
+        }
+        var retry = process.run(journey.prefix + "/bin/kof-mut", "uninstall")
+        installAssertEvidence(retry.exitCode == 0, retry.stdout + retry.stderr)
+    } finally { removeDistributionCopy(distribution) }
+    removeJourney(journey)
 }
 
 test "compatibility command limits do not truncate the existing installer preparation lifecycle", "compatibility", "install-bootstrap", "check-install-a" {
@@ -1360,6 +1402,7 @@ test "compatibility command limits do not truncate the existing installer prepar
         if (child.isAlive()) { child.destroy(); child.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
         if (child.isAlive()) { child.destroyForcibly() }
     }
+    removeJourney(journey)
 }
 
 
@@ -1409,6 +1452,7 @@ test "cold installed state never follows a compatibility link into an external p
     var reused = shell.runWith(command, journey.base, mapOf("KOF_MUT_TEST_COMPILE", "refuse"))
     installAssertEvidence(reused.exitCode == 0 && !reused.stderr.contains("checking compatibility") && !reused.stderr.contains("preparing application"), reused.stdout + reused.stderr)
     assert(preservationInventory(project) == before)
+    removeJourney(journey)
 }
 
 
@@ -1489,4 +1533,5 @@ test "warm installed state refuses nested links without damage and recovers by u
         installAssertEvidence(repeated.exitCode == 0 && !repeated.stderr.contains("checking compatibility"), repeated.stdout + repeated.stderr)
         assert(preservationInventory(journey.prefix + "/share") == readonlyBefore)
     } finally { assert(process.run("chmod", "-R", "u+w", journey.prefix + "/share/kof-mut/releases").exitCode == 0) }
+    removeJourney(journey)
 }

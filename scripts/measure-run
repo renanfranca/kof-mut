@@ -20,6 +20,7 @@ maximum_load=${MEASURE_MAX_LOAD:-4}
 case "$output/" in "$project/"*) echo "measure-run: output must stay outside the project" >&2; exit 2 ;; esac
 
 launcher_root=$(dirname -- "$(dirname -- "$launcher")")
+source_scratch=$(realpath -m -- "$launcher_root/.agent/tmp")
 kofmut_commit() {
     if [[ -f "$launcher_root/COMMIT" ]]; then
         printf '%s\n' "$(cat -- "$launcher_root/COMMIT")"
@@ -259,9 +260,20 @@ for item in report["mutants"] + report["discardedCandidates"]:
             print(os.path.dirname(evidence[start + len(marker):stop]))
             sys.exit(0)
 ' "$evidence/report.json")
-    if [[ -n "$run_logs" && -f "$run_logs/timings.tsv" ]]; then
-        cp -- "$run_logs/timings.tsv" "$evidence/timings.tsv"
+    if [[ -n "$run_logs" && -d "$run_logs" && "$(basename -- "$run_logs")" == "run-$run_id-"* ]]; then
         printf 'runLogs\t%s\n' "$run_logs" >> "$evidence/environment.tsv"
+        if [[ "$(realpath -- "$(dirname -- "$run_logs")")" == "$source_scratch" ]]; then
+            mv -- "$run_logs" "$evidence/command-logs"
+            printf 'commandLogs\t%s\n' "$evidence/command-logs" >> "$evidence/environment.tsv"
+            kept_logs="$evidence/command-logs"
+        else
+            kept_logs="$run_logs"
+        fi
+        if [[ -f "$kept_logs/timings.tsv" ]]; then
+            cp -- "$kept_logs/timings.tsv" "$evidence/timings.tsv"
+        fi
+    else
+        echo "measure-run: run $run has no command logs to keep; see $evidence" >&2
     fi
     tail -n 1 -- "$table"
 done

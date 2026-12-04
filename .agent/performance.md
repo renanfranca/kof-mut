@@ -42,7 +42,7 @@ A performance change that keeps these hashes on that commit keeps every mutant's
 
 ## How to measure
 
-- `scripts/measure-run <launcher> <project> <config> <scope> <budgetMs> <runs> <out>` writes one `runs.tsv` row per run, a `states.tsv` per run and a per second machine monitor. It never writes inside the project.
+- `scripts/measure-run <launcher> <project> <config> <scope> <budgetMs> <runs> <out>` writes one `runs.tsv` row per run, a `states.tsv` per run and a per second machine monitor. It never writes inside the project. For a source launcher (`<checkout>/bin/kof-mut`) it moves each run's command logs out of the checkout's `.agent/tmp/` into that run's evidence directory as `command-logs/`, so the scratch prune never removes them. An installed launcher's logs stay in its state directory, referenced by `runLogs` in `environment.tsv`.
 - Use only clean runs: `foreignCoreMax` under 1, meaning no other process used a full core during the run. An IDE indexing or another agent session doubled run times (BossShot 75 s against 38 s), and the one minute load average did not detect it.
 - Alternate the configurations run by run, close the IDE and other sessions, and record the power profile (`powerprofilesctl get`).
 - Record the project's `git status --porcelain` and a file manifest before and after, to prove the project was not modified.
