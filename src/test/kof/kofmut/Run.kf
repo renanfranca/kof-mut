@@ -1267,6 +1267,19 @@ void assertCleanupDeadlineFromBlockedCommand(String log, List<Int> blockedCandid
     assert(interval >= timeout - 100 && interval < timeout + 3500, "cleanup deadline measured from the blocked command; see cleanupDeadlineFromBlockedCommandMs above")
 }
 
+String cleanupTimeline(String log, RunReport report) {
+    var started = Instant.parse(report.startedAt).toEpochMilli()
+    var timeline = "durationMs=" + report.durationMs + "; startedAt=" + report.startedAt + " (" + started + " ms)"
+    for (var i = 0; i < 4; i++) {
+        var ready = new java.io.File(log + "/ready-" + i + "-test")
+        if (ready.exists()) {
+            var readyAt = Files.getLastModifiedTime(ready.toPath()).toMillis()
+            timeline = timeline + "; ready-" + i + "-test=" + readyAt + " ms (+" + (readyAt - started) + ")"
+        } else { timeline = timeline + "; ready-" + i + "-test missing" }
+    }
+    return timeline
+}
+
 void assertParallelStopped(String log) {
     for (var name in Directory(log + "/events").list()) {
         var event = log + "/events/" + name
@@ -1827,7 +1840,7 @@ test "parallel admission requires valid baseline evidence and preserves no scope
     }
 }
 
-test "persistent cleanup failure shares one deadline across concurrent callers and cannot approve", "parallel", "budget", "check-run-a" {
+test "persistent cleanup failure shares one deadline across concurrent callers and cannot approve", "parallel", "budget", "cleanup-deadline", "check-run-a" {
     for (var unbounded in listOf(false, true)) {
         var budget: Long = 2500
         var timeout: Long = 20000
@@ -1847,7 +1860,7 @@ test "persistent cleanup failure shares one deadline across concurrent callers a
             var report = cleanupReport(log, "four-active")
             assert(report.status == "error" && report.baseline.status == "passed" && report.durationMs >= 2500)
             if (unbounded) { assertCleanupDeadlineFromBlockedCommand(log, listOf(0, 1, 2, 3), report, timeout) }
-            else { assert(report.durationMs < 5500) }
+            else { runAssertEvidence(report.durationMs < 5500, cleanupTimeline(log, report)) }
             assert(json.encode(report.limitations).contains("Cannot confirm process group cleanup"))
             assert(json.encode(report.limitations).contains("Cancellation failed:"), "retain cancellation diagnostics alongside task failures")
             assert(!reportText(log + "/stdout").contains(": complete"))
