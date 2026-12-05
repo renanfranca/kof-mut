@@ -712,6 +712,7 @@ test "check counters are validated before narrowing on baseline and variants", "
                 fixtureConfig(root, listOf("./runner", "check", "counter", value.field, value.value, stage, value.verdict), listOf("./runner", "test"), hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
                 var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/report.json")
 
+                runAssertEvidence(result.stdout.contains("reportPath="), stage + ": " + value.field + "=" + value.value + " exit=" + result.exitCode + "\nstdout: " + result.stdout + "\nstderr: " + result.stderr)
                 var report = readRun(reportPath(result.stdout))
                 runAssertEvidence(report.counts.killed == 0, stage + ": " + value.field + "=" + value.value)
                 runAssertEvidence(report.counts.compileError == 0, stage + ": " + value.field + "=" + value.value)
@@ -735,6 +736,7 @@ test "check counters are validated before narrowing on baseline and variants", "
         }
         fixtureConfig(root, listOf("./runner", "check", "counter", "filesChecked", "2147483647", "baseline", "pass"), listOf("./runner", "test"), hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
         var boundary = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/report.json")
+        runAssertEvidence(boundary.stdout.contains("reportPath="), "boundary: filesChecked=2147483647 exit=" + boundary.exitCode + "\nstdout: " + boundary.stdout + "\nstderr: " + boundary.stderr)
         assert(boundary.exitCode == 0)
         assert(readRun(reportPath(boundary.stdout)).baseline.check.filesChecked == 2147483647)
     } finally { assert(Directory(root).delete()) }

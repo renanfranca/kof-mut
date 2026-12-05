@@ -70,10 +70,17 @@ Process startInstalledEvaluationPath(InstallJourney journey, String label, Strin
     return startInstallCommand(listOf("/usr/bin/env", "PATH=" + path, "KOF_MUT_OBSERVATIONS=" + log, journey.prefix + "/bin/kof-mut", "run", "--project", project, "--files", project + "/scope.json"), log + "/run")
 }
 
-Bool installProcessGroupActive(String group) {
-    var observed = process.run("/bin/ps", "--no-headers", "-o", "stat=", "--sid", group)
-    for (var line in observed.stdout.split("\n")) { if (line.trim() != "" && !line.trim().startsWith("Z")) { return true } }
+String installSessionMembers(String group) {
+    return process.run("/bin/ps", "--no-headers", "-o", "stat,pid,ppid,pgid,sid,etime,args", "--sid", group).stdout
+}
+
+Bool installMembersActive(String members) {
+    for (var line in members.split("\n")) { if (line.trim() != "" && !line.trim().startsWith("Z")) { return true } }
     return false
+}
+
+Bool installProcessGroupActive(String group) {
+    return installMembersActive(installSessionMembers(group))
 }
 
 InstallJourney installJourney() {
@@ -465,7 +472,8 @@ test "INT and TERM stop installer children before and after emission and permit 
                     var expected = 130
                     if (signal == "TERM") { expected = 143 }
                     assert(updating.exitValue() == expected, "expected: updating.exitValue() == expected")
-                    assert(!installProcessGroupActive(group), "installer children remain active after interruption")
+                    var members = installSessionMembers(group)
+                    installAssertEvidence(!installMembersActive(members), "installer children remain active after interruption: stage=" + stage + " signal=" + signal + " group=" + group + "\nSTAT PID PPID PGID SID ELAPSED COMMAND\n" + members)
                     assert(new java.io.File(journey.prefix + "/share/kof-mut/current").getCanonicalPath() == previous, "expected: new java.io.File(journey.prefix + \"/share/kof-mut/current\").getCanonicalPath() == previous")
                     assert(independent.isAlive(), "an independent evaluation must survive installer signals")
                 } finally {
