@@ -645,6 +645,74 @@ test "application consumes its handoff and forwards TERM through the public invo
     }
 }
 
+String cliSessionTable(String session) {
+    return process.run("/bin/ps", "-o", "pid,stat,args", "--sid", session).stdout
+}
+
+Bool cliSessionHasActiveMember(String table) {
+    var lines = table.split("\n")
+    for (var i = 1; i < lines.length; i++) {
+        var columns = lines[i].trim().split(" +")
+        if (columns.length > 1 && !columns[1].startsWith("Z")) { return true }
+    }
+    return false
+}
+
+test "early INT and TERM through the public launcher stop a child before or after setsid", "supervise-early", "check-cli-b" {
+    var project = disposableProject()
+    var path = controlledPath(project)
+    var kof = process.run("/usr/bin/which", "kof").stdout.trim()
+    var log = project + "/builds.log"
+    var warmed = process.run("/usr/bin/env", "PATH=" + path, "KOF_MUT_TEST_KOF=" + kof, "KOF_MUT_TEST_LOG=" + log, project + "/bin/kof-mut", "--version")
+    cliAssertEvidence(warmed.exitCode == 0, warmed.stdout + warmed.stderr)
+
+    var completed = false
+    try {
+        for (var window in listOf("setsid", "ready")) {
+            for (var signal in listOf("INT", "TERM")) {
+                var fixture = "src/test/fixtures/install-setsid"
+                if (window == "ready") { fixture = "src/test/fixtures/setsid-then-block" }
+                assert(process.run("/bin/cp", "-a", fixture, project + "/toolchain/setsid").exitCode == 0, "scheduling setsid installed")
+                var ready = project + "/early-" + window + "-" + signal
+                var launcher = startCompatibility(listOf("/usr/bin/env", "PATH=" + path, "KOF_MUT_TEST_KOF=" + kof, "KOF_MUT_SCHEDULE_READY=" + ready, project + "/bin/kof-mut", "--version"), ready + "-process")
+                var child = ""
+                try {
+                    var deadline = System.currentTimeMillis() + 10000
+                    while (!File(ready).exists() && launcher.isAlive() && System.currentTimeMillis() < deadline) { Thread.sleep(20 as Long) }
+                    cliAssertEvidence(File(ready).exists(), window + " " + signal + ": the launcher never reached setsid; stderr: " + compatibilityRead(ready + "-process.stderr"))
+                    child = compatibilityRead(ready + ".pid").trim()
+
+                    assert(process.run("/bin/kill", "-" + signal, "" + launcher.pid()).exitCode == 0, "signal reaches the launcher")
+                    assert(File(ready + ".continue").writeText("release"), "scheduling setsid released")
+                    var finished = launcher.waitFor(5000 as Long, TimeUnit.MILLISECONDS)
+
+                    var table = cliSessionTable(child)
+                    var leader = process.run("/bin/ps", "-o", "stat=", "-p", child).stdout.trim()
+                    var evidence = window + " " + signal + ": finished=" + finished + "; child=" + child + "; child state=" + leader + "\nstderr: " + compatibilityRead(ready + "-process.stderr") + "\nsession " + child + ":\n" + table
+                    cliAssertEvidence(finished, evidence)
+                    var expected = 130
+                    if (signal == "TERM") { expected = 143 }
+                    cliAssertEvidence(launcher.exitValue() == expected, "exit=" + launcher.exitValue() + "; " + evidence)
+                    cliAssertEvidence(leader == "" || leader.startsWith("Z"), evidence)
+                    cliAssertEvidence(!cliSessionHasActiveMember(table), evidence)
+                } finally {
+                    File(ready + ".continue").writeText("release on failure")
+                    if (child != "") {
+                        var groupStopped = process.run("/bin/kill", "-KILL", "--", "-" + child)
+                        var stopped = process.run("/bin/kill", "-KILL", child)
+                    }
+                    if (launcher.isAlive()) { launcher.destroyForcibly(); launcher.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+                    assert(File(project + "/toolchain/setsid").delete(), "scheduling setsid removed")
+                }
+
+                var again = process.run("/usr/bin/env", "PATH=" + path, "KOF_MUT_TEST_KOF=" + kof, project + "/bin/kof-mut", "--version")
+                cliAssertEvidence(again.exitCode == 0 && again.stdout == "KofMut 0.1.0\n", window + " " + signal + ": " + again.stdout + again.stderr)
+            }
+        }
+        completed = true
+    } finally { cliCleanup(project, completed) }
+}
+
 test "runtime rejects altered fresh evidence and removes its context on failure", "compatibility-context-errors", "check-cli-b" {
     var project = disposableProject()
     var path = controlledPath(project)
@@ -1124,6 +1192,15 @@ void cliCleanup(String project, Bool completed) {
 
 record CompatibilityTiming(Long durationMs)
 
+String cliTrialTimings(String project) {
+    var found = process.run("/usr/bin/find", project + "/.agent/tmp/m6", "-path", "*/execution/*/timings.tsv")
+    var text = "internal trial timings under " + project + "/.agent/tmp/m6:"
+    for (var path in found.stdout.trim().split("\n")) {
+        if (path != "") { text = text + "\n" + path + "\n" + compatibilityRead(path) }
+    }
+    return text
+}
+
 test "slow compilation and mutation trials retain real behavioral approval", "compatibility", "compatibility-limits", "check-cli-a" {
     var project = disposableProject()
     var path = controlledPath(project)
@@ -1135,6 +1212,7 @@ test "slow compilation and mutation trials retain real behavioral approval", "co
         var warmed = process.run("/usr/bin/env", "PATH=" + path, "KOF_MUT_TEST_KOF=" + kof, "KOF_MUT_TEST_LOG=" + log, project + "/bin/kof-mut", "--version")
         cliAssertEvidence(warmed.exitCode == 0, warmed.stdout + warmed.stderr)
         var first = shell.runWith(command, project, mapOf("KOF_MUT_TEST_BUILD_DELAY", "11", "KOF_MUT_TEST_COMMAND_DELAY", "1.5"))
+        if (first.exitCode != 3) { println(cliTrialTimings(project)) }
         cliAssertEvidence(first.exitCode == 3, first.stdout + first.stderr)
         assert(first.stderr.contains("ready; starting evaluation"), "expected: first.stderr.contains(\"ready; starting evaluation\")")
         var reports = process.run("/usr/bin/find", project + "/.agent/tmp/m6", "-path", "*-reports/*/*/report.json")
