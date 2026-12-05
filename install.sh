@@ -14,11 +14,20 @@ signal_child_before_and_after_setsid() {
     kill -"$1" -- "-$KOF_MUT_CHILD" 2>/dev/null || true
     kill -"$1" -- "$KOF_MUT_CHILD" 2>/dev/null || true
 }
+await_killed_group_exit() {
+    # No command substitution here: after INT/TERM interrupts the read -t readiness loop, bash 5.3 can segfault on $(...) inside this trap.
+    # EPOCHREALTIME uses the locale's decimal separator (a comma would be the arithmetic comma operator), so keep only its digits.
+    local deadline=$(( ${EPOCHREALTIME//[!0-9]/} + 2000000 ))
+    while (( ${EPOCHREALTIME//[!0-9]/} < deadline )); do
+        if { [[ -n "$KOF_MUT_GROUP" ]] && kill -0 -- "-$KOF_MUT_GROUP" 2>/dev/null; } || kill -0 -- "-$KOF_MUT_CHILD" 2>/dev/null; then /bin/sleep 0.02; else break; fi
+    done
+}
 cleanup() {
     if [[ -n "$KOF_MUT_CHILD" ]]; then
         signal_child_before_and_after_setsid TERM
         signal_child_before_and_after_setsid KILL
         wait "$KOF_MUT_CHILD" 2>/dev/null || true
+        await_killed_group_exit
     fi
     if [[ -n "$KOF_MUT_BARRIER" ]]; then rm -rf -- "$KOF_MUT_BARRIER"; fi
 }
