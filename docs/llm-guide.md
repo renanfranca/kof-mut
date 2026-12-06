@@ -8,7 +8,7 @@ Use this guide when evaluating a project's tests with KofMut. It is independent 
 
 Read the project's instructions, build configuration, production layout, test layout and existing scripts. Identify the actual commands that check and test the requested production scope. Verify that check produces official `kof check --json` evidence and tests produce supported named `kof test` suites with executed cases. Do not invent a test command or infer success from exit 0 alone.
 
-Establish the requested scope explicitly, including relevant new/untracked files and changes from earlier work when requested. KofMut does not select from Git or changed lines. If an important scope or command decision cannot be established from the project, request clarification before claiming an evaluation of it. Record the chosen Kof (`kof info --json`) and KofMut (`kof-mut --version`); informational calls are not evaluations.
+Establish the requested scope explicitly, including relevant new/untracked files and changes from earlier work when requested. KofMut does not select from Git or changed lines. When only some lines matter, state them yourself as a [scope entry with `path` and `lines`](cli.md#restrict-a-file-to-line-ranges), computed on the same file contents KofMut reads, and confirm that `lineRanges` in the report matches what you requested. A restricted evaluation says nothing about the lines outside its ranges; never present it as an evaluation of the whole file. If an important scope or command decision cannot be established from the project, request clarification before claiming an evaluation of it. Record the chosen Kof (`kof info --json`) and KofMut (`kof-mut --version`); informational calls are not evaluations.
 
 ## 2. Prepare the configuration and inputs
 

@@ -83,27 +83,68 @@ RunConfig loadConfig(RunOptions options) {
     return config
 }
 
-List<String> loadScope(RunOptions options, RunConfig config) {
-    var text = readRequired(options.files)
-    validateScopeShape(text)
-    var entries = json.decode<List<String>>(text)
+record SelectedScope(List<String> paths, Map<String, List<LineRange>> lineRanges)
+
+SelectedScope loadScope(RunOptions options, RunConfig config) {
+    var requests = scopeRequests(readRequired(options.files))
     var scope: List<String> = listOf()
-    for (var entry in entries) {
-        var path = relativeInput(entry)
-        rejectLinkPath(options.project, entry)
-        rejectLinkPath(options.project, path)
-        if (!path.endsWith(".kf") || !File(options.project + "/" + path).isFile()) { throw "Selected source is not a .kf file: " + entry }
-        var production = false
-        for (var root in config.sourceRoots) { if (underPath(path, relativeInput(root))) { production = true } }
-        for (var root in config.testRoots) { if (underPath(path, relativeInput(root))) { throw "Cannot mutate tests: " + path } }
-        if (!production) { throw "Selected path is outside sourceRoots: " + path }
-        var included = false
-        for (var input in config.inputs) { if (underPath(path, relativeInput(input))) { included = true } }
-        if (!included) { throw "Selected source is missing from inputs: " + path }
+    var wholeFiles: List<String> = listOf()
+    var requestedRanges: Map<String, List<LineRange>> = mapOf()
+    for (var request in requests) {
+        var path = ""
+        try { path = selectedSourcePath(options, config, request.path) }
+        catch (Exception error) { throw "Invalid " + request.entry + ": " + error.getMessage() }
+        var lines = request.lines
+        if (lines == null) { wholeFiles.add(path) }
+        else {
+            var lineCount = sourceLineCount(readRequired(options.project + "/" + path), path)
+            var ranges = requestedRanges.getOrDefault(path, listOf())
+            for (var range in lines) {
+                if (range.last > lineCount) { throw "Invalid " + request.entry + ": range [" + range.first + ", " + range.last + "] ends beyond line " + lineCount + ", the last line of " + path }
+                ranges.add(range)
+            }
+            requestedRanges.put(path, ranges)
+        }
         if (!scope.contains(path)) { scope.add(path) }
     }
     scope.sort()
-    return scope
+    var lineRanges: Map<String, List<LineRange>> = mapOf()
+    for (var path in scope) {
+        var ranges = requestedRanges.get(path)
+        if (ranges != null && !wholeFiles.contains(path)) { lineRanges.put(path, normalizedRanges(ranges)) }
+    }
+    return SelectedScope(scope, lineRanges)
+}
+
+String selectedSourcePath(RunOptions options, RunConfig config, String entry) {
+    var path = relativeInput(entry)
+    rejectLinkPath(options.project, entry)
+    rejectLinkPath(options.project, path)
+    if (!path.endsWith(".kf") || !File(options.project + "/" + path).isFile()) { throw "Selected source is not a .kf file: " + entry }
+    var production = false
+    for (var root in config.sourceRoots) { if (underPath(path, relativeInput(root))) { production = true } }
+    for (var root in config.testRoots) { if (underPath(path, relativeInput(root))) { throw "Cannot mutate tests: " + path } }
+    if (!production) { throw "Selected path is outside sourceRoots: " + path }
+    var included = false
+    for (var input in config.inputs) { if (underPath(path, relativeInput(input))) { included = true } }
+    if (!included) { throw "Selected source is missing from inputs: " + path }
+    return path
+}
+
+List<LineRange> normalizedRanges(List<LineRange> ranges) {
+    var merged: List<LineRange> = listOf()
+    for (var range in ranges.sorted((a: LineRange, b: LineRange) -> a.first - b.first)) {
+        var previous = merged.size - 1
+        if (previous >= 0 && range.first <= merged.get(previous).last + 1) {
+            if (range.last > merged.get(previous).last) { merged.set(previous, LineRange(merged.get(previous).first, range.last)) }
+        } else { merged.add(range) }
+    }
+    return merged
+}
+
+Bool lineSelected(List<LineRange> ranges, Int line) {
+    for (var range in ranges) { if (line >= range.first && line <= range.last) { return true } }
+    return false
 }
 
 Bool pathsOverlap(String first, String second) { return underPath(first, second) || underPath(second, first) }
