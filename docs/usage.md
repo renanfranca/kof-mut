@@ -99,7 +99,7 @@ The current report must contain `schemaVersion: 1`, your `runId`, `scope: ["src/
 ## Apply to your project
 
 1. Identify the real check and test commands and verify that their evidence follows the [supported protocols](cli.md#configure-a-project). Exit 0 alone is insufficient.
-2. Declare required files, imports, scripts and manifests in `inputs`. Select explicit production paths in a JSON array; include new or untracked sources when requested. Selection does not consult Git and evaluates whole selected files. See [scope and inputs](cli.md#select-scope-and-inputs).
+2. Declare required files, imports, scripts and manifests in `inputs`. Select explicit production paths in a JSON array; include new or untracked sources when requested. Selection does not consult Git and evaluates whole selected files unless an entry restricts a file to line ranges. See [scope and inputs](cli.md#select-scope-and-inputs).
 3. Keep tests outside selected production scope. The tool copies tests without mutating them. File copies do not isolate external databases, fixed ports or absolute paths used by commands.
 4. Choose a safe report root, a fresh run ID and suitable limits. [Timeouts and cancellation](cli.md#timeouts-and-cancellation) explains the positive per-command limit, global `budgetMs` (zero disables only that global budget), INT/TERM and inconclusive results. Parallel limits 1 through 4 apply after the single baseline; use 1 for shared external resources.
 5. Capture each invocation as above and validate its own final report against the [JSON reference](report-format.md). Keep reports and referenced local logs together for review.
