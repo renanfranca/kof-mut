@@ -14,13 +14,19 @@ record RunLocation(Int line, Int column, Int offset, Int length)
 record RunMutant(String id, String file, String operator, String original, String replacement, RunLocation location, String status, String phase, Long durationMs, String evidence)
 record RunReport(Int schemaVersion, String toolVersion, String kofVersion, String runId, String status, List<String> scope, RunBaseline baseline, RunCounts counts, List<RunMutant> mutants, List<RunDiscard> discardedCandidates, List<String> limitations, String startedAt, Long durationMs, Map<String, List<List<Int>>>? lineRanges)
 
+String releaseVersion() {
+    var text = File("VERSION").readText()
+    if (text == null) { throw "missing VERSION" }
+    return text.trim()
+}
+
 RunReport readRun(String path) {
     var text = File(path).readText()
     assert(text != null, "current report must exist")
     if (text != null) {
         var report = json.decode<RunReport>(text)
         assert(report.schemaVersion == 1)
-        assert(report.toolVersion == "0.2.0")
+        assert(report.toolVersion == releaseVersion())
         var selected = json.decode<ActualKofVersion>(process.run("kof", "info", "--json").stdout)
         assert(report.kofVersion == selected.kof)
         assert(report.runId.matches("[0-9a-fA-F-]{36}"))
