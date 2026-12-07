@@ -20,7 +20,7 @@ The last command illustrates paths for your own configured project. The ready to
 
 | Command or option | Contract |
 | --- | --- |
-| `--version` | Print `KofMut <VERSION>` and return 0; current source is `0.1.0` |
+| `--version` | Print `KofMut <VERSION>` and return 0; current source is `0.2.0` |
 | No arguments, `--help` or `-h` | Print usage and return 0; not an evaluation |
 | `run` | Evaluate explicit production scope using the project's configured commands |
 | `--project PATH` | Required; project root, resolved canonically from caller cwd |

@@ -40,7 +40,7 @@ Este relatório esquemático de `detected` mostra todos os campos. Durações, t
 ```json
 {
   "schemaVersion": 1,
-  "toolVersion": "0.1.0",
+  "toolVersion": "0.2.0",
   "kofVersion": "0.6.4",
   "runId": "d7df680d-2304-43a3-9741-4b0ebd61686e",
   "status": "complete",
@@ -103,7 +103,7 @@ Todos os campos abaixo são obrigatórios e não nulos. Objetos JSON não são o
 | Campo | Tipo JSON | Significado |
 | --- | --- | --- |
 | `schemaVersion` | inteiro | `1` |
-| `toolVersion` | string | VERSION do KofMut, atualmente `0.1.0` |
+| `toolVersion` | string | VERSION do KofMut, atualmente `0.2.0` |
 | `kofVersion` | string | Versão do frontend efetivamente selecionado e verificado nesta avaliação |
 | `runId` | string | UUID solicitado ou gerado |
 | `status` | string | Estado geral da tabela de estados abaixo |

@@ -20,7 +20,7 @@ RunReport readRun(String path) {
     if (text != null) {
         var report = json.decode<RunReport>(text)
         assert(report.schemaVersion == 1)
-        assert(report.toolVersion == "0.1.0")
+        assert(report.toolVersion == "0.2.0")
         var selected = json.decode<ActualKofVersion>(process.run("kof", "info", "--json").stdout)
         assert(report.kofVersion == selected.kof)
         assert(report.runId.matches("[0-9a-fA-F-]{36}"))
