@@ -1,7 +1,6 @@
 package kofmut
 
 import java.util.Map
-import java.util.List
 
 record ConfigShape(Object schemaVersion, List<Object> sourceRoots, List<Object> testRoots, List<Object> inputs, List<Object> checkCommand, List<Object> testCommand, Object commandTimeoutMs, Object budgetMs, Object maxParallelMutants, Object fastJvmCommands)
 record CheckShape(Object success, Object filesChecked, Object errorCount, List<DiagnosticShape> diagnostics)
@@ -52,48 +51,14 @@ void validateCheckShape(String jsonText) {
     }
 }
 
-record LineRange(Int first, Int last)
-record ScopeRequest(String entry, String path, List<LineRange>? lines)
-
-List<ScopeRequest> scopeRequests(String jsonText) {
-    var values = json.decode<List<Object>>(jsonText)
-    if (values == null) { throw "Expected a JSON array of scope entries" }
-    var requests: List<ScopeRequest> = listOf()
-    var position = 0
-    for (var value in values) {
-        position++
-        requests.add(scopeRequest(value, "scope entry " + position + " " + json.encode(value)))
+void validateScopeShape(String jsonText) {
+    var entries = json.decode<List<Object>>(jsonText)
+    if (entries != null) {
+        var index = 1
+        for (var entry in entries) {
+            if (entry instanceof Map) { throw "Scope entry " + index + " is an object: line ranges are not supported; give the file path as a JSON string" }
+            index = index + 1
+        }
     }
-    return requests
-}
-
-ScopeRequest scopeRequest(Object value, String entry) {
-    if (value != null && value.getClass().getName() == "java.lang.String") { return ScopeRequest(entry, value.toString(), null) }
-    if (!(value instanceof Map)) { throw "Invalid " + entry + ": expected a path string or an object with path and lines" }
-    var fields = value as Map<Object, Object>
-    if (fields.size() != 2 || !fields.containsKey("path") || !fields.containsKey("lines")) { throw "Invalid " + entry + ": an object entry must have exactly the fields path and lines" }
-    var path = fields.get("path")
-    if (path == null) { throw "Invalid " + entry + ": path must be a JSON string" }
-    if (path.getClass().getName() != "java.lang.String") { throw "Invalid " + entry + ": path must be a JSON string" }
-    var lines = fields.get("lines")
-    if (!(lines instanceof List)) { throw "Invalid " + entry + ": lines must be a nonempty JSON array of ranges" }
-    var ranges = lines as List<Object>
-    if (ranges.size == 0) { throw "Invalid " + entry + ": lines must be a nonempty JSON array of ranges" }
-    var parsed: List<LineRange> = listOf()
-    for (var range in ranges) { parsed.add(lineRange(range, entry)) }
-    return ScopeRequest(entry, path.toString(), parsed)
-}
-
-LineRange lineRange(Object value, String entry) {
-    var malformed = "Invalid " + entry + ": each range must be an array of exactly two JSON integers [first, last]"
-    if (!(value instanceof List)) { throw malformed }
-    var bounds = value as List<Object>
-    if (bounds.size != 2 || !jsonInteger(bounds.get(0)) || !jsonInteger(bounds.get(1))) { throw malformed }
-    var first = bounds.get(0).toString().toLong()
-    var last = bounds.get(1).toString().toLong()
-    var described = "Invalid " + entry + ": range [" + first + ", " + last + "]"
-    if (first < 1) { throw described + " starts before line 1" }
-    if (first > last) { throw described + " starts after it ends" }
-    if (last > 2147483647) { throw described + " ends beyond the file" }
-    return LineRange(first.toInt(), last.toInt())
+    requireStrings(entries)
 }

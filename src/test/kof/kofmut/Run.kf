@@ -12,7 +12,7 @@ record RunPhase(Int? exitCode, Long? durationMs, String? summary, Int? filesChec
 record RunBaseline(String status, RunPhase check, RunPhase test)
 record RunLocation(Int line, Int column, Int offset, Int length)
 record RunMutant(String id, String file, String operator, String original, String replacement, RunLocation location, String status, String phase, Long durationMs, String evidence)
-record RunReport(Int schemaVersion, String toolVersion, String kofVersion, String runId, String status, List<String> scope, RunBaseline baseline, RunCounts counts, List<RunMutant> mutants, List<RunDiscard> discardedCandidates, List<String> limitations, String startedAt, Long durationMs, Map<String, List<List<Int>>>? lineRanges)
+record RunReport(Int schemaVersion, String toolVersion, String kofVersion, String runId, String status, List<String> scope, RunBaseline baseline, RunCounts counts, List<RunMutant> mutants, List<RunDiscard> discardedCandidates, List<String> limitations, String startedAt, Long durationMs)
 
 String releaseVersion() {
     var text = File("VERSION").readText()
@@ -33,7 +33,6 @@ RunReport readRun(String path) {
         assert(report.startedAt.endsWith("Z"))
         assert(report.durationMs >= 0)
         assert(report.discardedCandidates != null)
-        assert(report.lineRanges != null, "every report must state its line ranges")
         assert(report.counts.compileError == 0, "new executions must reserve CompileError for compatibility only")
         assert(report.counts.candidates == report.mutants.size)
         assert(report.counts.executed + report.counts.pending == report.counts.candidates)
@@ -79,7 +78,6 @@ test "run detects a changed arithmetic result with compiler and suite evidence",
     assert(mutant.phase == "test")
     assert(mutant.evidence.contains("1 failed"))
     assert(observed.limitations.size == 0)
-    assert(json.encode(observed.lineRanges) == "{}")
 }
 
 test "run locates a survivor when tests accept both arithmetic results", "check-run-b" {
@@ -228,201 +226,44 @@ test "invalid scope is rejected in full before any project command", "check-run-
     } finally { assert(Directory(root).delete()) }
 }
 
-test "scope entries with invalid line ranges are rejected in full before any project command", "check-run-a" {
+test "object scope entries are rejected because line ranges are not supported", "check-run-a" {
     var root = runProjectCopy()
     var log = root + "/observed"
     Directory(log).createDirectories()
     var copy = process.run("cp", "-a", "src/test/fixtures/mutation-runner", root + "/runner")
     assert(copy.exitCode == 0)
     fixtureConfig(root, listOf("./runner", "check"), listOf("./runner", "test"), hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
-    var invalidEntries = listOf(
-        "5",
-        "null",
-        "{\"path\":\"src/math/Calc.kf\"}",
-        "{\"lines\":[[1,1]]}",
-        "{\"path\":\"src/math/Calc.kf\",\"lines\":[[1,1]],\"extra\":1}",
-        "{\"path\":5,\"lines\":[[1,1]]}",
-        "{\"path\":\"src/math/Calc.kf\",\"lines\":\"1-1\"}",
-        "{\"path\":\"src/math/Calc.kf\",\"lines\":[]}",
-        "{\"path\":\"src/math/Calc.kf\",\"lines\":[[3]]}",
-        "{\"path\":\"src/math/Calc.kf\",\"lines\":[[1,\"2\"]]}",
-        "{\"path\":\"src/math/Calc.kf\",\"lines\":[[1,2.5]]}",
-        "{\"path\":\"src/math/Calc.kf\",\"lines\":[[0,1]]}",
-        "{\"path\":\"src/math/Calc.kf\",\"lines\":[[3,2]]}",
-        "{\"path\":\"src/math/Calc.kf\",\"lines\":[[5,6]]}",
-        "{\"path\":\"tests/Suite.kf\",\"lines\":[[1,1]]}")
 
     try {
-        for (var invalid in invalidEntries) {
-            assert(File(root + "/scope.json").writeText("[\"src/math/Calc.kf\"," + invalid + "]"))
+        for (var entry in listOf("{\"path\":\"src/math/Calc.kf\",\"lines\":[[4,4]]}", "{\"path\":\"src/math/Calc.kf\"}", "{}")) {
+            assert(File(root + "/scope.json").writeText("[\"src/math/Calc.kf\"," + entry + "]"))
             var result = process.run("env", "KOF_MUT_OBSERVATIONS=" + log, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/report.json")
 
-            runAssertEvidence(result.exitCode == 2, invalid + ": " + result.stdout + result.stderr)
+            runAssertEvidence(result.exitCode == 2, entry + ": " + result.stdout + result.stderr)
+            runAssertEvidence(result.stdout.contains("Scope entry 2 is an object: line ranges are not supported; give the file path as a JSON string"), entry + ": " + result.stdout)
             var report = readRun(reportPath(result.stdout))
-            runAssertEvidence(report.status == "error", invalid)
-            runAssertEvidence(report.counts.candidates == 0, invalid)
-            runAssertEvidence(report.baseline.check.exitCode == null, invalid)
-            runAssertEvidence(json.encode(report.lineRanges) == "{}", invalid)
-            runAssertEvidence(result.stdout.contains("scope entry 2"), invalid + " must name the entry: " + result.stdout)
+            runAssertEvidence(report.status == "error", entry)
+            runAssertEvidence(report.counts.candidates == 0, entry)
+            runAssertEvidence(report.baseline.check.exitCode == null, entry)
+            assert(Directory(log).list().size == 0, "input errors must start no commands")
+        }
+        assert(File(root + "/scope.json").writeText("[{},\"src/math/Calc.kf\"]"))
+        var first = process.run("env", "KOF_MUT_OBSERVATIONS=" + log, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/report.json")
+
+        runAssertEvidence(first.exitCode == 2, first.stdout + first.stderr)
+        runAssertEvidence(first.stdout.contains("Scope entry 1 is an object: line ranges are not supported; give the file path as a JSON string"), first.stdout)
+        assert(Directory(log).list().size == 0, "input errors must start no commands")
+
+        for (var entry in listOf("5", "null", "[\"src/math/Calc.kf\"]", "true")) {
+            assert(File(root + "/scope.json").writeText("[\"src/math/Calc.kf\"," + entry + "]"))
+            var result = process.run("env", "KOF_MUT_OBSERVATIONS=" + log, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/report.json")
+
+            runAssertEvidence(result.exitCode == 2, entry + ": " + result.stdout + result.stderr)
+            runAssertEvidence(result.stdout.contains("Expected a JSON string"), entry + ": " + result.stdout)
+            runAssertEvidence(!result.stdout.contains("line ranges"), entry + ": " + result.stdout)
             assert(Directory(log).list().size == 0, "input errors must start no commands")
         }
     } finally { assert(Directory(root).delete()) }
-}
-
-String lineRangeCalc() { return "package src.math\nclass Calc { Int a(Int x) { return x + 1 }\n    Int b(Int x) { return x }\n    Int c(Int x) { return x * 2 }\n    Int d(Int x) { return x }\n    Int e(Int x) { return x - 3 } }\n" }
-
-String lineRangeProject(String source) {
-    var root = runProjectCopy()
-    var copy = process.run("cp", "-a", "src/test/fixtures/mutation-runner", root + "/runner")
-    assert(copy.exitCode == 0)
-    assert(File(root + "/src/math/Calc.kf").writeText(source))
-    fixtureConfig(root, listOf("./runner", "check", "timeout"), listOf("./runner", "test", "timeout"), hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
-    return root
-}
-
-record LineRangeRun(Int exitCode, String stdout, String stderr)
-
-LineRangeRun runLineRangeScope(String root, String scope) {
-    assert(File(root + "/scope.json").writeText(scope))
-    var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/report.json")
-    return LineRangeRun(result.exitCode, result.stdout, result.stderr)
-}
-
-String candidateId(String file, String source, String operatorWithOperands, String replacement) {
-    return file + ":" + (source.indexOf(operatorWithOperands) + 2) + ":" + replacement
-}
-
-Bool sameStrings(List<String> actual, List<String> expected) { return json.encode(actual) == json.encode(expected) }
-
-List<String> mutantIds(RunReport report) {
-    var ids: List<String> = listOf()
-    for (var mutant in report.mutants) { ids.add(mutant.id) }
-    return ids
-}
-
-test "a line range selects only the candidates on its lines", "check-run-a" {
-    var source = lineRangeCalc()
-    var root = lineRangeProject(source)
-
-    try {
-        var result = runLineRangeScope(root, "[{\"path\":\"src/math/Calc.kf\",\"lines\":[[4,4]]}]")
-
-        runAssertEvidence(result.exitCode == 1, result.stdout + result.stderr)
-        var report = readRun(reportPath(result.stdout))
-        assert(report.status == "complete")
-        assert(sameStrings(report.scope, listOf("src/math/Calc.kf")))
-        assert(sameStrings(mutantIds(report), listOf(candidateId("src/math/Calc.kf", source, "x * 2", "/"))))
-        assert(report.mutants.get(0).location.line == 4)
-        assert(report.discardedCandidates.size == 0)
-        assert(json.encode(report.lineRanges) == "{\"src/math/Calc.kf\":[[4,4]]}")
-    } finally { assert(Directory(root).delete()) }
-}
-
-test "unsorted overlapping and adjacent ranges are merged before selection", "check-run-b" {
-    var source = lineRangeCalc()
-    var root = lineRangeProject(source)
-
-    try {
-        var result = runLineRangeScope(root, "[{\"path\":\"src/math/Calc.kf\",\"lines\":[[6,6],[3,3],[4,5],[4,4]]}]")
-
-        runAssertEvidence(result.exitCode == 1, result.stdout + result.stderr)
-        var report = readRun(reportPath(result.stdout))
-        assert(json.encode(report.lineRanges) == "{\"src/math/Calc.kf\":[[3,6]]}")
-        assert(sameStrings(mutantIds(report), listOf(candidateId("src/math/Calc.kf", source, "x * 2", "/"), candidateId("src/math/Calc.kf", source, "x - 3", "+"))))
-    } finally { assert(Directory(root).delete()) }
-}
-
-test "a whole file and a restricted file share one scope", "check-run-a" {
-    var source = lineRangeCalc()
-    var root = lineRangeProject(source)
-    var extra = "package src.math\nclass New { Int zero() { return 1 - 1 }\n    Int one() { return 1 + 0 } }\n"
-    assert(File(root + "/src/math/New.kf").writeText(extra))
-
-    try {
-        var result = runLineRangeScope(root, "[\"src/math/New.kf\",{\"path\":\"src/math/Calc.kf\",\"lines\":[[4,4]]}]")
-
-        runAssertEvidence(result.exitCode == 1, result.stdout + result.stderr)
-        var report = readRun(reportPath(result.stdout))
-        assert(sameStrings(report.scope, listOf("src/math/Calc.kf", "src/math/New.kf")))
-        assert(sameStrings(mutantIds(report), listOf(candidateId("src/math/Calc.kf", source, "x * 2", "/"), candidateId("src/math/New.kf", extra, "1 - 1", "+"), candidateId("src/math/New.kf", extra, "1 + 0", "-"))))
-        assert(json.encode(report.lineRanges) == "{\"src/math/Calc.kf\":[[4,4]]}")
-    } finally { assert(Directory(root).delete()) }
-}
-
-test "a repeated path is whole when any entry is a string and combined otherwise", "check-run-b" {
-    var source = lineRangeCalc()
-    var root = lineRangeProject(source)
-    var all = listOf(candidateId("src/math/Calc.kf", source, "x + 1", "-"), candidateId("src/math/Calc.kf", source, "x * 2", "/"), candidateId("src/math/Calc.kf", source, "x - 3", "+"))
-
-    try {
-        var whole = runLineRangeScope(root, "[{\"path\":\"src/math/Calc.kf\",\"lines\":[[4,4]]},\"src/math/./Calc.kf\"]")
-        var combined = runLineRangeScope(root, "[{\"path\":\"src/math/Calc.kf\",\"lines\":[[6,6]]},{\"path\":\"src/math/../math/Calc.kf\",\"lines\":[[2,2]]}]")
-
-        runAssertEvidence(whole.exitCode == 1, whole.stdout + whole.stderr)
-        var wholeReport = readRun(reportPath(whole.stdout))
-        assert(sameStrings(mutantIds(wholeReport), all))
-        assert(json.encode(wholeReport.lineRanges) == "{}")
-        runAssertEvidence(combined.exitCode == 1, combined.stdout + combined.stderr)
-        var combinedReport = readRun(reportPath(combined.stdout))
-        assert(sameStrings(combinedReport.scope, listOf("src/math/Calc.kf")))
-        assert(sameStrings(mutantIds(combinedReport), listOf(all.get(0), all.get(2))))
-        assert(json.encode(combinedReport.lineRanges) == "{\"src/math/Calc.kf\":[[2,2],[6,6]]}")
-    } finally { assert(Directory(root).delete()) }
-}
-
-test "ranges without candidates produce no mutants", "check-run-a" {
-    var root = lineRangeProject(lineRangeCalc())
-
-    try {
-        var result = runLineRangeScope(root, "[{\"path\":\"src/math/Calc.kf\",\"lines\":[[3,3],[5,5]]}]")
-
-        runAssertEvidence(result.exitCode == 3, result.stdout + result.stderr)
-        var report = readRun(reportPath(result.stdout))
-        assert(report.status == "no_mutants")
-        assert(report.baseline.status == "passed")
-        assert(report.counts.candidates == 0)
-        assert(report.discardedCandidates.size == 0)
-        assert(report.limitations.size == 0)
-        assert(json.encode(report.lineRanges) == "{\"src/math/Calc.kf\":[[3,3],[5,5]]}")
-    } finally { assert(Directory(root).delete()) }
-}
-
-test "a limitation outside the ranges still keeps the run incomplete", "check-run-b" {
-    var source = "package src.math\nrecord Point(Int x)\nclass Calc { Int a(Int x) { return x + 1 }\n    Int c(Int x) { return x * 2 }\n}\n"
-    var root = lineRangeProject(source)
-
-    try {
-        var result = runLineRangeScope(root, "[{\"path\":\"src/math/Calc.kf\",\"lines\":[[4,4]]}]")
-
-        runAssertEvidence(result.exitCode == 3, result.stdout + result.stderr)
-        var report = readRun(reportPath(result.stdout))
-        assert(report.status == "incomplete")
-        assert(report.limitations.size == 1)
-        assert(report.limitations.get(0).startsWith("src/math/Calc.kf: "))
-        assert(sameStrings(mutantIds(report), listOf(candidateId("src/math/Calc.kf", source, "x * 2", "/"))))
-        assert(report.mutants.get(0).status == "Survived")
-    } finally { assert(Directory(root).delete()) }
-}
-
-test "a range may end on the last line of an LF or CRLF file but not beyond it", "check-run-a" {
-    for (var terminator in listOf("\n", "\r\n")) {
-        var source = lineRangeCalc().replace("\n", terminator)
-        var root = lineRangeProject(source)
-
-        try {
-            var last = runLineRangeScope(root, "[{\"path\":\"src/math/Calc.kf\",\"lines\":[[6,6]]}]")
-            var beyond = runLineRangeScope(root, "[{\"path\":\"src/math/Calc.kf\",\"lines\":[[7,7]]}]")
-
-            runAssertEvidence(last.exitCode == 1, json.encode(terminator) + ": " + last.stdout + last.stderr)
-            var accepted = readRun(reportPath(last.stdout))
-            assert(sameStrings(mutantIds(accepted), listOf(candidateId("src/math/Calc.kf", source, "x - 3", "+"))))
-            runAssertEvidence(beyond.exitCode == 2, json.encode(terminator) + ": " + beyond.stdout + beyond.stderr)
-            var rejected = readRun(reportPath(beyond.stdout))
-            assert(rejected.status == "error")
-            assert(rejected.baseline.check.exitCode == null)
-            assert(beyond.stdout.contains("scope entry 1"))
-        } finally { assert(Directory(root).delete()) }
-    }
 }
 
 test "insufficient runner evidence never counts as a detected mutation", "check-run-b" {
@@ -1802,7 +1643,7 @@ test "parallel runs record phase durations for the baseline and each candidate i
         for (var i = 2; i < rows.size; i++) { assert(presentPhases(rows.get(i)) == "prepare validate check checkRelease test testRelease remove") }
 
         var decoded = json.decode<Map<String, Object>>(reportText(path))
-        assertKeys(decoded, "baseline counts discardedCandidates durationMs kofVersion limitations lineRanges mutants runId schemaVersion scope startedAt status toolVersion")
+        assertKeys(decoded, "baseline counts discardedCandidates durationMs kofVersion limitations mutants runId schemaVersion scope startedAt status toolVersion")
         assertKeys(decoded.get("baseline"), "check status test")
         assertKeys((decoded.get("baseline") as Map<String, Object>).get("check"), "durationMs executedTests exitCode failedTests filesChecked summary")
         assertKeys(decoded.get("counts"), "candidates compileError executed killed pending survived testError timeout")

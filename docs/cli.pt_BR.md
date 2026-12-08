@@ -20,7 +20,7 @@ O último comando ilustra caminhos para seu projeto configurado. As [fixtures](.
 
 | Comando ou opção | Contrato |
 | --- | --- |
-| `--version` | Imprime `KofMut <VERSION>` e retorna 0; o fonte atual é `0.2.0` |
+| `--version` | Imprime `KofMut <VERSION>` e retorna 0; o fonte atual é `0.3.0` |
 | Sem argumentos, `--help` ou `-h` | Imprime o uso e retorna 0; não é uma avaliação |
 | `run` | Avalia escopo explícito de produção usando os comandos configurados do projeto |
 | `--project PATH` | Obrigatório; raiz do projeto, resolvida canonicamente a partir do cwd do chamador |
@@ -29,7 +29,7 @@ O último comando ilustra caminhos para seu projeto configurado. As [fixtures](.
 | `--report-dir DIRECTORY` | Opcional; padrão `<project>/.kof-mut/reports`, nos demais casos relativo ao cwd do chamador |
 | `--run-id UUID` | Opcional; string UUID na forma hexadecimal `8-4-4-4-12`; gerado quando omitido |
 
-As flags recebem argumentos separados. Comandos ou flags desconhecidos, flags repetidas, valores ausentes ou vazios e inputs inválidos retornam 2. `run --help` não é um comando suportado. Coloque caminhos com espaços entre aspas. Os caminhos do escopo são relativos ao projeto, independentemente do cwd do chamador. Cada arquivo selecionado é avaliado inteiro, a menos que sua entrada de escopo o restrinja a intervalos de linhas; o KofMut não usa Git para escolher arquivos nem linhas.
+As flags recebem argumentos separados. Comandos ou flags desconhecidos, flags repetidas, valores ausentes ou vazios e inputs inválidos retornam 2. `run --help` não é um comando suportado. Coloque caminhos com espaços entre aspas. Os caminhos do escopo são relativos ao projeto, independentemente do cwd do chamador. O arquivo selecionado inteiro é avaliado, não apenas linhas alteradas; o KofMut não usa Git para escolher arquivos.
 
 ## Instalação local e gerenciamento
 
@@ -131,25 +131,6 @@ Um arquivo de escopo como `fixtures/detected/scope.json` contém:
 ```
 
 Entradas não têm globs. Caminhos são normalizados, deduplicados e ordenados. Cada entrada deve existir, terminar em `.kf`, estar sob `sourceRoots`, fora de `testRoots` e incluída em `inputs`. Caminhos absolutos, escapes do projeto, links simbólicos selecionados ou em componentes dos caminhos selecionados são recusados antes dos comandos do projeto. Array vazio produz `no_scope/3` sem comandos de baseline ou aprovação de qualidade.
-
-### Restringir um arquivo a intervalos de linhas
-
-Uma entrada também pode ser um objeto com exatamente os campos `path` e `lines`. `path` segue todas as regras de uma entrada string. `lines` é um array não vazio de intervalos `[first, last]`, cada um formado por dois inteiros JSON contados a partir de 1 e inclusivos:
-
-```json
-[
-  "src/math/Calc.kf",
-  {"path": "src/math/Geometry.kf", "lines": [[41, 41], [118, 120]]}
-]
-```
-
-Um arquivo restrito contribui apenas com os candidatos cujo `location.line` está em seus intervalos. Os candidatos continuam sendo gerados a partir do arquivo inteiro, e os candidatos fora dos intervalos não aparecem em lugar nenhum do relatório: nem em `mutants`, nem em `discardedCandidates`, nem em contagem alguma. As limitações mantêm o efeito sobre o arquivo inteiro, então uma limitação fora dos intervalos ainda impede `complete`. Intervalos sem candidatos e sem limitações produzem `no_mutants/3`.
-
-A execução retorna 2 com um diagnóstico no terminal que nomeia a entrada, antes de qualquer comando do projeto, quando uma entrada não é string nem objeto, um objeto não tem `path` ou `lines` ou tem outro campo, `path` não é uma entrada string válida, `lines` não é um array não vazio, um intervalo não tem exatamente dois inteiros, `first < 1`, `first > last` ou `last` passa da última linha do arquivo. A última linha segue as linhas que o lexer do Kof informa: um terminador de linha final não inicia outra linha, e CRLF conta como um único terminador. O KofMut nunca ajusta, descarta ou corrige um intervalo; um intervalo além do fim geralmente indica que foi calculado a partir de outra versão do arquivo.
-
-Um caminho pode se repetir. Se qualquer entrada dele for uma string, o arquivo inteiro é avaliado e os intervalos das outras entradas são ignorados. Caso contrário, os intervalos de todas as entradas são combinados. Depois, os intervalos são ordenados e os sobrepostos ou adjacentes são unidos, então `[[5, 7], [1, 2], [3, 4]]` vira `[[1, 7]]`. O relatório informa os intervalos normalizados em `lineRanges`.
-
-O KofMut não lê Git nem diffs. Quem chama escolhe as linhas, por exemplo a partir de `git diff -U0`, e deve calculá-las sobre o mesmo conteúdo de arquivo que o KofMut lê.
 
 A captura dos inputs preserva bytes, caminhos relativos e permissões de scripts antes da baseline. Links internos dos inputs são materializados somente quando seus destinos também pertencem aos inputs; destinos externos e ciclos são recusados. `.git`, `.agent/tmp`, `build/cache/kof-launch-v2`, `build/cache/compatibility`, o padrão `.kof-mut/reports` e a raiz customizada escolhida de relatórios dentro do projeto são excluídos, inclusive com `inputs: ["."]`. Relatórios anteriores não entram nos snapshots seguintes.
 
