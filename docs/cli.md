@@ -20,7 +20,7 @@ The last command illustrates paths for your own configured project. The ready to
 
 | Command or option | Contract |
 | --- | --- |
-| `--version` | Print `KofMut <VERSION>` and return 0; current source is `0.2.0` |
+| `--version` | Print `KofMut <VERSION>` and return 0; current source is `0.3.0` |
 | No arguments, `--help` or `-h` | Print usage and return 0; not an evaluation |
 | `run` | Evaluate explicit production scope using the project's configured commands |
 | `--project PATH` | Required; project root, resolved canonically from caller cwd |
@@ -29,7 +29,7 @@ The last command illustrates paths for your own configured project. The ready to
 | `--report-dir DIRECTORY` | Optional; default `<project>/.kof-mut/reports`, otherwise relative to caller cwd |
 | `--run-id UUID` | Optional; UUID string in `8-4-4-4-12` hexadecimal form; generated when omitted |
 
-Flags take separate arguments. Unknown commands or flags, repeated flags, missing values, empty values and invalid inputs return 2. `run --help` is not a supported command. Quote paths containing spaces. Scope paths themselves are relative to the project, regardless of caller cwd. Each selected file is evaluated whole unless its scope entry restricts it to line ranges; KofMut does not use Git to choose files or lines.
+Flags take separate arguments. Unknown commands or flags, repeated flags, missing values, empty values and invalid inputs return 2. `run --help` is not a supported command. Quote paths containing spaces. Scope paths themselves are relative to the project, regardless of caller cwd. The whole selected file is evaluated, not only changed lines; KofMut does not use Git to choose files.
 
 ## Local installation and management
 
@@ -131,25 +131,6 @@ A scope file such as `fixtures/detected/scope.json` contains:
 ```
 
 Entries have no globs. Paths are normalized, deduplicated and sorted. Every entry must exist, end in `.kf`, be under `sourceRoots`, outside `testRoots` and included in `inputs`. Absolute paths, project escapes, selected symbolic links or links in selected path components are rejected before project commands. An empty array produces `no_scope/3` without baseline commands or quality approval.
-
-### Restrict a file to line ranges
-
-An entry may also be an object with exactly the fields `path` and `lines`. `path` follows every rule of a string entry. `lines` is a nonempty array of ranges `[first, last]`, each made of two JSON integers counted from 1 and inclusive:
-
-```json
-[
-  "src/math/Calc.kf",
-  {"path": "src/math/Geometry.kf", "lines": [[41, 41], [118, 120]]}
-]
-```
-
-A restricted file contributes only the candidates whose `location.line` lies in its ranges. Candidates are still generated from the whole file, and candidates outside the ranges appear nowhere in the report: not in `mutants`, not in `discardedCandidates` and not in any count. Limitations keep their file wide effect, so a limitation outside the ranges still prevents `complete`. Ranges that contain no candidate and no limitation yield `no_mutants/3`.
-
-The run returns 2 with a terminal diagnostic naming the entry, before any project command, when an entry is neither a string nor an object, an object lacks `path` or `lines` or has another field, `path` is not a valid string entry, `lines` is not a nonempty array, a range is not exactly two integers, `first < 1`, `first > last`, or `last` is beyond the last line of the file. The last line follows the lines the Kof lexer reports: a final line terminator does not start another line, and CRLF counts as one terminator. KofMut never clamps, drops or repairs a range; a range beyond the end usually means it was computed from another version of the file.
-
-A path may repeat. If any entry for it is a string, the whole file is evaluated and the ranges of its other entries are ignored. Otherwise the ranges of all its entries are combined. Ranges are then sorted and overlapping or adjacent ranges are merged, so `[[5, 7], [1, 2], [3, 4]]` becomes `[[1, 7]]`. The report states the normalized ranges in `lineRanges`.
-
-KofMut does not read Git or diffs. The caller chooses the lines, for example from `git diff -U0`, and must compute them on the same file contents KofMut reads.
 
 Input capture preserves bytes, relative paths and script permissions before baseline. Internal input links are materialized only when their targets also belong to inputs; external targets and cycles are rejected. `.git`, `.agent/tmp`, `build/cache/kof-launch-v2`, `build/cache/compatibility`, default `.kof-mut/reports` and the chosen custom report root inside the project are excluded, including with `inputs: ["."]`. Earlier reports do not enter later snapshots.
 

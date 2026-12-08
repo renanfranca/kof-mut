@@ -17,7 +17,7 @@ record MutantLocation(Int line, Int column, Int offset, Int length)
 record MutantResult(String id, String file, String operator, String original, String replacement, MutantLocation location, String status, String phase, Long durationMs, String evidence)
 record DiscardedCandidate(String id, String file, String operator, String original, String replacement, MutantLocation location, String phase, Long durationMs, String evidence)
 record MutationCounts(Int candidates, Int executed, Int killed, Int survived, Int compileError, Int timeout, Int testError, Int pending)
-record MutationReport(Int schemaVersion, String toolVersion, String kofVersion, String runId, String status, List<String> scope, Map<String, List<List<Int>>> lineRanges, BaselineEvidence baseline, MutationCounts counts, List<MutantResult> mutants, List<DiscardedCandidate> discardedCandidates, List<String> limitations, String startedAt, Long durationMs)
+record MutationReport(Int schemaVersion, String toolVersion, String kofVersion, String runId, String status, List<String> scope, BaselineEvidence baseline, MutationCounts counts, List<MutantResult> mutants, List<DiscardedCandidate> discardedCandidates, List<String> limitations, String startedAt, Long durationMs)
 record CandidateEvaluation(Int index, MutantResult? mutant, DiscardedCandidate? discarded, String failure)
 
 class PhaseTimings {
@@ -48,7 +48,6 @@ class MutationRun {
     String startedAt
     String status = "error"
     List<String> scope = listOf()
-    Map<String, List<LineRange>> lineRanges = mapOf()
     List<MutantResult> mutants = listOf()
     List<DiscardedCandidate> discardedCandidates = listOf()
     List<String> limitations = listOf()
@@ -78,9 +77,7 @@ class MutationRun {
             if (!canPublish) { throw "Report destination overlaps inputs" }
             protectInstalledLogs(options, config)
             reserveReport()
-            var selected = loadScope(options, config)
-            scope = selected.paths
-            lineRanges = selected.lineRanges
+            scope = loadScope(options, config)
             status = "no_scope"
             if (scope.size > 0) {
                 var entries = captureInputs(options, config)
@@ -161,9 +158,8 @@ class MutationRun {
             var scan = scanFile(analysis + "/" + file)
             for (var error in scan.errors) { throw "Frontend: " + error }
             for (var limitation in scan.limitations) { limitations.add(file + ": " + limitation) }
-            var ranges = lineRanges.get(file)
-            for (var site in orderedSites(scan.sites)) {
-                if (ranges != null && !lineSelected(ranges, site.line)) { continue }
+            var ordered = orderedSites(scan.sites)
+            for (var site in ordered) {
                 var id = file + ":" + site.offset + ":" + site.replacement
                 candidates.add(MutantResult(id, file, site.operator, site.original, site.replacement, MutantLocation(site.line, site.column, site.offset, site.length), "Pending", "parse", 0, "Evaluation not started"))
             }
@@ -317,7 +313,7 @@ class MutationRun {
         if (!canPublish) { throw "Report destination refused: configuration is invalid or destination overlaps inputs; original preserved" }
         var counts = countMutants(mutants)
         var version = readRequired(System.getProperty("kofmut.root") + "/VERSION").trim()
-        var report = MutationReport(1, version, System.getProperty("kofmut.kof.version"), options.runId, status, scope, reportedLineRanges(lineRanges), baseline, counts, mutants, discardedCandidates, limitations, startedAt, elapsedMs(start))
+        var report = MutationReport(1, version, System.getProperty("kofmut.kof.version"), options.runId, status, scope, baseline, counts, mutants, discardedCandidates, limitations, startedAt, elapsedMs(start))
         if (reportPath == "") { reserveReport() }
         var target = new java.io.File(reportPath)
         var staging = Files.createTempDirectory(target.getParentFile().toPath(), ".kofmut-")
@@ -372,17 +368,6 @@ Int runMutation(String[] arguments) {
         return MutationRun(options, start, startedAt).evaluate()
     }
     catch (Exception error) { println("kof-mut: " + error); return 2 }
-}
-
-Map<String, List<List<Int>>> reportedLineRanges(Map<String, List<LineRange>> lineRanges) {
-    var reported: Map<String, List<List<Int>>> = mapOf()
-    for (var path in lineRanges.keys()) {
-        var bounds: List<List<Int>> = listOf()
-        var ranges = lineRanges.get(path)
-        if (ranges != null) { for (var range in ranges) { bounds.add(listOf(range.first, range.last)) } }
-        reported.put(path, bounds)
-    }
-    return reported
 }
 
 List<MutationSite> orderedSites(List<MutationSite> sites) { return sites.sorted((a: MutationSite, b: MutationSite) -> a.offset - b.offset) }

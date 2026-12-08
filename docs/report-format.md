@@ -19,14 +19,13 @@ An announcement identifies a **reservation**, not a published file. Wait for pro
 A consumer can implement this procedure without any Python dependency:
 
 ```text
-Choose expectedRunId, expectedScope and expectedLineRanges for this invocation.
+Choose expectedRunId and expectedScope for this invocation.
 Start run with --run-id expectedRunId; capture stdout, stderr and its exit.
 Require exactly one stdout line starting with reportPath=.
 JSON-decode the remainder as a string; require an absolute path.
 Wait for completion and open the final JSON only at that decoded path.
 Validate required fields, types and schemaVersion == 1.
 Compare runId to expectedRunId and scope to the normalized requested scope.
-Compare lineRanges to the normalized requested ranges; {} when none.
 Reconcile IDs, arrays, counts, baseline, limitations, status and process exit.
 If discovery/publication/validation fails, record unavailable current evidence.
 ```
@@ -40,12 +39,11 @@ This schematic `detected` report shows every field. Durations, timestamp and abs
 ```json
 {
   "schemaVersion": 1,
-  "toolVersion": "0.2.0",
+  "toolVersion": "0.3.0",
   "kofVersion": "0.6.4",
   "runId": "d7df680d-2304-43a3-9741-4b0ebd61686e",
   "status": "complete",
   "scope": ["src/math/Calc.kf"],
-  "lineRanges": {},
   "baseline": {
     "status": "passed",
     "check": {
@@ -98,17 +96,16 @@ This schematic `detected` report shows every field. Durations, timestamp and abs
 
 ## Top level fields
 
-All fields below are required and nonnull. JSON objects are not ordered. Arrays retain the meanings described below. Missing required fields or incompatible types invalidate the report. `lineRanges` is an additive field of version 1: reports from earlier KofMut releases lack it, and `schemaVersion` stays `1`. Beyond the fields documented here, version 1 does not promise semantics for schema extensions.
+All fields below are required and nonnull. JSON objects are not ordered. Arrays retain the meanings described below. Missing required fields or incompatible types invalidate the report; version 1 does not promise semantics for schema extensions.
 
 | Field | JSON type | Meaning |
 | --- | --- | --- |
 | `schemaVersion` | integer | `1` |
-| `toolVersion` | string | KofMut VERSION, currently `0.2.0` |
+| `toolVersion` | string | KofMut VERSION, currently `0.3.0` |
 | `kofVersion` | string | Frontend version actually selected and verified for this evaluation |
 | `runId` | string | Requested or generated UUID |
 | `status` | string | Overall state from the status table below |
-| `scope` | array of strings | Normalized, deduplicated, sorted production paths relative to project, whether restricted to line ranges or not; can be empty |
-| `lineRanges` | object | Maps each path of `scope` restricted to line ranges to its normalized ranges, sorted with overlapping and adjacent ranges merged, as arrays `[first, last]` of two integers counted from 1 and inclusive. A path evaluated whole is absent. `{}` when no path is restricted or the scope could not be validated |
+| `scope` | array of strings | Normalized, deduplicated, sorted production paths relative to project; can be empty |
 | `baseline` | object | Baseline state and both phase objects |
 | `counts` | object | Eight nonnegative integer counts below |
 | `mutants` | array of objects | Nondiscarded evaluation records; empty when none |

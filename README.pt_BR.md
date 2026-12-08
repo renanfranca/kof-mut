@@ -4,7 +4,7 @@
 
 O KofMut avalia testes Kof alterando um token de produção por vez em cópias descartáveis e executando os comandos de check e teste do projeto. Os arquivos originais de produção e testes são preservados. Seleção, mutação, execução e relatório são escritos em Kof e usam lexer e parser oficiais em Linux/JVM.
 
-**Versão `0.2.0`.** Execute por fonte ou instale localmente para uso diário. Comece pelo [tutorial de uso para pessoas](docs/usage.pt_BR.md) ou pelo [guia operacional para LLMs](docs/llm-guide.pt_BR.md). Ambos funcionam com o pacote instalado.
+**Versão `0.3.0`.** Execute por fonte ou instale localmente para uso diário. Comece pelo [tutorial de uso para pessoas](docs/usage.pt_BR.md) ou pelo [guia operacional para LLMs](docs/llm-guide.pt_BR.md). Ambos funcionam com o pacote instalado.
 
 | Quero… | Leitura |
 | --- | --- |

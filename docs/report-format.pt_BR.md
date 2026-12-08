@@ -19,14 +19,13 @@ O anúncio identifica uma **reserva**, não um arquivo publicado. Aguarde o tér
 Um consumidor pode implementar este procedimento sem dependência de Python:
 
 ```text
-Escolha expectedRunId, expectedScope e expectedLineRanges para esta chamada.
+Escolha expectedRunId e expectedScope para esta chamada.
 Inicie run com --run-id expectedRunId; capture stdout, stderr e seu exit.
 Exija exatamente uma linha de stdout começando com reportPath=.
 Decodifique o restante como string JSON; exija caminho absoluto.
 Aguarde o término e abra o JSON final somente no caminho decodificado.
 Valide campos obrigatórios, tipos e schemaVersion == 1.
 Compare runId com expectedRunId e scope com o escopo solicitado normalizado.
-Compare lineRanges com os intervalos solicitados normalizados; {} quando não houver.
 Reconcilie IDs, arrays, counts, baseline, limitations, status e exit do processo.
 Se descoberta/publicação/validação falhar, registre evidência atual indisponível.
 ```
@@ -40,12 +39,11 @@ Este relatório esquemático de `detected` mostra todos os campos. Durações, t
 ```json
 {
   "schemaVersion": 1,
-  "toolVersion": "0.2.0",
+  "toolVersion": "0.3.0",
   "kofVersion": "0.6.4",
   "runId": "d7df680d-2304-43a3-9741-4b0ebd61686e",
   "status": "complete",
   "scope": ["src/math/Calc.kf"],
-  "lineRanges": {},
   "baseline": {
     "status": "passed",
     "check": {
@@ -98,17 +96,16 @@ Este relatório esquemático de `detected` mostra todos os campos. Durações, t
 
 ## Campos superiores
 
-Todos os campos abaixo são obrigatórios e não nulos. Objetos JSON não são ordenados. Arrays conservam os significados descritos abaixo. Campos obrigatórios ausentes ou tipos incompatíveis invalidam o relatório. `lineRanges` é um campo aditivo da versão 1: relatórios de versões anteriores do KofMut não o têm, e `schemaVersion` continua `1`. Além dos campos documentados aqui, a versão 1 não promete semântica para extensões do schema.
+Todos os campos abaixo são obrigatórios e não nulos. Objetos JSON não são ordenados. Arrays conservam os significados descritos abaixo. Campos obrigatórios ausentes ou tipos incompatíveis invalidam o relatório; a versão 1 não promete semântica para extensões do schema.
 
 | Campo | Tipo JSON | Significado |
 | --- | --- | --- |
 | `schemaVersion` | inteiro | `1` |
-| `toolVersion` | string | VERSION do KofMut, atualmente `0.2.0` |
+| `toolVersion` | string | VERSION do KofMut, atualmente `0.3.0` |
 | `kofVersion` | string | Versão do frontend efetivamente selecionado e verificado nesta avaliação |
 | `runId` | string | UUID solicitado ou gerado |
 | `status` | string | Estado geral da tabela de estados abaixo |
-| `scope` | array de strings | Caminhos de produção normalizados, deduplicados e ordenados, relativos ao projeto, restritos a intervalos de linhas ou não; pode estar vazio |
-| `lineRanges` | objeto | Mapeia cada caminho de `scope` restrito a intervalos de linhas para seus intervalos normalizados, ordenados e com intervalos sobrepostos ou adjacentes unidos, como arrays `[first, last]` de dois inteiros contados a partir de 1 e inclusivos. Um caminho avaliado inteiro fica ausente. `{}` quando nenhum caminho é restrito ou o escopo não pôde ser validado |
+| `scope` | array de strings | Caminhos de produção normalizados, deduplicados e ordenados, relativos ao projeto; pode estar vazio |
 | `baseline` | objeto | Estado da baseline e ambos os objetos de fase |
 | `counts` | objeto | Oito contagens inteiras não negativas abaixo |
 | `mutants` | array de objetos | Registros de avaliação não descartados; vazio quando não há |
