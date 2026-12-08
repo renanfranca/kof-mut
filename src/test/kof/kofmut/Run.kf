@@ -240,19 +240,29 @@ test "object scope entries are rejected because line ranges are not supported", 
             var result = process.run("env", "KOF_MUT_OBSERVATIONS=" + log, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/report.json")
 
             runAssertEvidence(result.exitCode == 2, entry + ": " + result.stdout + result.stderr)
-            runAssertEvidence(result.stdout.contains("line ranges are not supported"), entry + ": " + result.stdout)
+            runAssertEvidence(result.stdout.contains("Scope entry 2 is an object: line ranges are not supported; give the file path as a JSON string"), entry + ": " + result.stdout)
             var report = readRun(reportPath(result.stdout))
             runAssertEvidence(report.status == "error", entry)
             runAssertEvidence(report.counts.candidates == 0, entry)
             runAssertEvidence(report.baseline.check.exitCode == null, entry)
             assert(Directory(log).list().size == 0, "input errors must start no commands")
         }
-        assert(File(root + "/scope.json").writeText("[\"src/math/Calc.kf\",5]"))
-        var number = process.run("env", "KOF_MUT_OBSERVATIONS=" + log, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/report.json")
+        assert(File(root + "/scope.json").writeText("[{},\"src/math/Calc.kf\"]"))
+        var first = process.run("env", "KOF_MUT_OBSERVATIONS=" + log, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/report.json")
 
-        runAssertEvidence(number.exitCode == 2, number.stdout + number.stderr)
-        runAssertEvidence(!number.stdout.contains("line ranges"), number.stdout)
+        runAssertEvidence(first.exitCode == 2, first.stdout + first.stderr)
+        runAssertEvidence(first.stdout.contains("Scope entry 1 is an object: line ranges are not supported; give the file path as a JSON string"), first.stdout)
         assert(Directory(log).list().size == 0, "input errors must start no commands")
+
+        for (var entry in listOf("5", "null", "[\"src/math/Calc.kf\"]", "true")) {
+            assert(File(root + "/scope.json").writeText("[\"src/math/Calc.kf\"," + entry + "]"))
+            var result = process.run("env", "KOF_MUT_OBSERVATIONS=" + log, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/report.json")
+
+            runAssertEvidence(result.exitCode == 2, entry + ": " + result.stdout + result.stderr)
+            runAssertEvidence(result.stdout.contains("Expected a JSON string"), entry + ": " + result.stdout)
+            runAssertEvidence(!result.stdout.contains("line ranges"), entry + ": " + result.stdout)
+            assert(Directory(log).list().size == 0, "input errors must start no commands")
+        }
     } finally { assert(Directory(root).delete()) }
 }
 
