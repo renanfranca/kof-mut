@@ -20,7 +20,7 @@ O último comando ilustra caminhos para seu projeto configurado. As [fixtures](.
 
 | Comando ou opção | Contrato |
 | --- | --- |
-| `--version` | Imprime `KofMut <VERSION>` e retorna 0; o fonte atual é `0.3.0` |
+| `--version` | Imprime `KofMut <VERSION>` e retorna 0; o fonte atual é `0.3.1` |
 | Sem argumentos, `--help` ou `-h` | Imprime o uso e retorna 0; não é uma avaliação |
 | `run` | Avalia escopo explícito de produção usando os comandos configurados do projeto |
 | `--project PATH` | Obrigatório; raiz do projeto, resolvida canonicamente a partir do cwd do chamador |
