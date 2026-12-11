@@ -1,53 +1,85 @@
 package kofmut
 
 import java.util.Map
+import java.util.Collection
 
-record ConfigShape(Object schemaVersion, List<Object> sourceRoots, List<Object> testRoots, List<Object> inputs, List<Object> checkCommand, List<Object> testCommand, Object commandTimeoutMs, Object budgetMs, Object maxParallelMutants, Object fastJvmCommands)
-record CheckShape(Object success, Object filesChecked, Object errorCount, List<DiagnosticShape> diagnostics)
-record DiagnosticShape(Object code, Object severity, Object message)
-
-Bool jsonInteger(Object value) {
+Bool jsonInteger(Object? value) {
     if (value == null) { return false }
     return value.getClass().getName() == "java.lang.Integer" || value.getClass().getName() == "java.lang.Long"
 }
 
-Bool checkIntegerInRange(Object value, Long minimum) {
+Bool jsonBoolean(Object? value) {
+    if (value == null) { return false }
+    return value.getClass().getName() == "java.lang.Boolean"
+}
+
+Bool jsonString(Object? value) {
+    if (value == null) { return false }
+    return value.getClass().getName() == "java.lang.String"
+}
+
+Bool checkIntegerInRange(Object? value, Long minimum) {
+    if (value == null) { return false }
     if (!jsonInteger(value)) { return false }
     var number = value.toString().toLong()
     return number >= minimum && number <= 2147483647
 }
 
-void requireStrings(List<Object> values) {
-    if (values == null) { throw "Expected a JSON string array" }
-    for (var value in values) {
-        if (value == null) { throw "Expected a JSON string" }
-        if (value.getClass().getName() != "java.lang.String") { throw "Expected a JSON string" }
+Object[] jsonArray(Object? value, String failure) {
+    if (value == null) { throw failure }
+    if (!(value instanceof Collection)) { throw failure }
+    return (value as Collection).toArray()
+}
+
+void requireStrings(Object? values) {
+    for (var value in jsonArray(values, "Expected a JSON string array")) {
+        if (!jsonString(value)) { throw "Expected a JSON string" }
     }
 }
 
+Map<String, Object> jsonObject(String jsonText) {
+    return json.decode<Map<String, Object>>(jsonText)
+}
+
 void validateConfigShape(String jsonText) {
-    var shape = json.decode<ConfigShape>(jsonText)
-    var parallel = shape.maxParallelMutants
+    var config = jsonObject(jsonText)
+    var parallel = config.get("maxParallelMutants")
     if (parallel != null) {
         if (!jsonInteger(parallel)) { throw "maxParallelMutants must be a JSON integer between 1 and 4" }
         var value = parallel.toString().toLong()
         if (value < 1 || value > 4) { throw "maxParallelMutants must be a JSON integer between 1 and 4" }
     }
-    var fastJvm = shape.fastJvmCommands
-    if (fastJvm != null && fastJvm.getClass().getName() != "java.lang.Boolean") { throw "fastJvmCommands must be a JSON boolean" }
-    if (!jsonInteger(shape.schemaVersion) || shape.schemaVersion.toString() != "1" || !jsonInteger(shape.commandTimeoutMs) || !jsonInteger(shape.budgetMs)) { throw "Configuration versions and time limits must be JSON integers" }
-    requireStrings(shape.sourceRoots)
-    requireStrings(shape.testRoots)
-    requireStrings(shape.inputs)
-    requireStrings(shape.checkCommand)
-    requireStrings(shape.testCommand)
+    var fastJvm = config.get("fastJvmCommands")
+    if (fastJvm != null && !jsonBoolean(fastJvm)) { throw "fastJvmCommands must be a JSON boolean" }
+    var schemaVersion = config.get("schemaVersion")
+    if (!jsonInteger(schemaVersion) || "" + schemaVersion != "1" || !jsonInteger(config.get("commandTimeoutMs")) || !jsonInteger(config.get("budgetMs"))) { throw "Configuration versions and time limits must be JSON integers" }
+    requireStrings(config.get("sourceRoots"))
+    requireStrings(config.get("testRoots"))
+    requireStrings(config.get("inputs"))
+    requireStrings(config.get("checkCommand"))
+    requireStrings(config.get("testCommand"))
+}
+
+Int configuredParallelism(String jsonText) {
+    var parallel = jsonObject(jsonText).get("maxParallelMutants")
+    if (parallel == null) { return 1 }
+    return parallel.toString().toInt()
+}
+
+Bool configuredFastJvm(String jsonText) {
+    var fastJvm = jsonObject(jsonText).get("fastJvmCommands")
+    if (fastJvm == null) { return false }
+    return fastJvm.toString() == "true"
 }
 
 void validateCheckShape(String jsonText) {
-    var shape = json.decode<CheckShape>(jsonText)
-    if (shape.success == null || shape.success.getClass().getName() != "java.lang.Boolean" || !checkIntegerInRange(shape.filesChecked, 1) || !checkIntegerInRange(shape.errorCount, 0) || shape.diagnostics == null) { throw "Invalid check JSON field types or counter range" }
-    for (var diagnostic in shape.diagnostics) {
-        if (diagnostic.code == null || diagnostic.message == null || diagnostic.severity == null || diagnostic.code.getClass().getName() != "java.lang.String" || diagnostic.message.getClass().getName() != "java.lang.String" || diagnostic.severity.getClass().getName() != "java.lang.String") { throw "Invalid check diagnostic" }
+    var check = jsonObject(jsonText)
+    var diagnostics = check.get("diagnostics")
+    if (!jsonBoolean(check.get("success")) || !checkIntegerInRange(check.get("filesChecked"), 1) || !checkIntegerInRange(check.get("errorCount"), 0) || diagnostics == null) { throw "Invalid check JSON field types or counter range" }
+    for (var diagnostic in jsonArray(diagnostics, "Invalid check JSON field types or counter range")) {
+        if (!(diagnostic instanceof Map)) { throw "Invalid check diagnostic" }
+        var fields = diagnostic as Map<String, Object>
+        if (!jsonString(fields.get("code")) || !jsonString(fields.get("message")) || !jsonString(fields.get("severity"))) { throw "Invalid check diagnostic" }
     }
 }
 

@@ -56,6 +56,7 @@ class MutationRun {
     Bool canPublish = false
     String reportPath = ""
     Int maxParallelMutants = 1
+    Bool fastJvm = false
     RunResources resources = new RunResources()
     PhaseTimings baselineTimings = new PhaseTimings()
     List<PhaseTimings> candidateTimings = listOf()
@@ -70,8 +71,9 @@ class MutationRun {
         try {
             canPublish = !underPath(options.reportDir, options.project)
             var config = loadConfig(options)
-            var configuredLimit = config.maxParallelMutants
-            if (configuredLimit != null) { maxParallelMutants = configuredLimit.toString().toInt() }
+            var configText = readRequired(options.config)
+            maxParallelMutants = configuredParallelism(configText)
+            fastJvm = configuredFastJvm(configText)
             canPublish = false
             canPublish = reportTargetAllowed(options, config)
             if (!canPublish) { throw "Report destination overlaps inputs" }
@@ -108,7 +110,7 @@ class MutationRun {
             var preparing = System.nanoTime()
             resources.prepare(entries, sandbox)
             baselineTimings.prepare = System.nanoTime() - preparing
-            var checkRun = executeCommand(config.checkCommand, sandbox, logs + "/baseline-check", config.commandTimeoutMs, start, config.budgetMs, fastJvmCommandsEnabled(config), resources)
+            var checkRun = executeCommand(config.checkCommand, sandbox, logs + "/baseline-check", config.commandTimeoutMs, start, config.budgetMs, fastJvm, resources)
             baselineTimings.check = checkRun.runNanos
             baselineTimings.checkRelease = checkRun.releaseNanos
             var checked = checkEvidence(checkRun)
@@ -118,7 +120,7 @@ class MutationRun {
                 baseline = BaselineEvidence("failed", checked.phase, notStarted())
                 return false
             }
-            var testRun = executeCommand(config.testCommand, sandbox, logs + "/baseline-test", config.commandTimeoutMs, start, config.budgetMs, fastJvmCommandsEnabled(config), resources)
+            var testRun = executeCommand(config.testCommand, sandbox, logs + "/baseline-test", config.commandTimeoutMs, start, config.budgetMs, fastJvm, resources)
             baselineTimings.test = testRun.runNanos
             baselineTimings.testRelease = testRun.releaseNanos
             var tested = testEvidence(testRun)
@@ -264,7 +266,7 @@ class MutationRun {
         }
         var check = CheckedEvidence("Pending", notStarted())
         try {
-            var checkRun = executeCommand(config.checkCommand, variant, logs + "/" + index + "-check", config.commandTimeoutMs, start, config.budgetMs, fastJvmCommandsEnabled(config), resources)
+            var checkRun = executeCommand(config.checkCommand, variant, logs + "/" + index + "-check", config.commandTimeoutMs, start, config.budgetMs, fastJvm, resources)
             timings.check = checkRun.runNanos
             timings.checkRelease = checkRun.releaseNanos
             check = checkEvidence(checkRun)
@@ -276,7 +278,7 @@ class MutationRun {
         if (state == "passed") {
             var test = CheckedEvidence("Pending", notStarted())
             try {
-                var testRun = executeCommand(config.testCommand, variant, logs + "/" + index + "-test", config.commandTimeoutMs, start, config.budgetMs, fastJvmCommandsEnabled(config), resources)
+                var testRun = executeCommand(config.testCommand, variant, logs + "/" + index + "-test", config.commandTimeoutMs, start, config.budgetMs, fastJvm, resources)
                 timings.test = testRun.runNanos
                 timings.testRelease = testRun.releaseNanos
                 test = testEvidence(testRun)

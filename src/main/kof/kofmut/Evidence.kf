@@ -67,7 +67,7 @@ Bool processGroupActive(Long group) {
             if (stat != null) {
                 var closing = stat.lastIndexOf(")")
                 if (closing < 0) { throw "Invalid /proc process metadata" }
-                var fields = stat.substring(closing + 2).trim().split("\\s+")
+                var fields = stat.substring(closing + 2).trim().split(" ")
                 if (fields.length < 3) { throw "Invalid /proc process metadata" }
                 if (fields[2] == group.toString() && fields[0] != "Z" && fields[0] != "X") { return true }
             }
