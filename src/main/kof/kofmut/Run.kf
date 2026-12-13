@@ -70,10 +70,10 @@ class MutationRun {
         try {
         try {
             canPublish = !underPath(options.reportDir, options.project)
-            var config = loadConfig(options)
-            var configText = readRequired(options.config)
-            maxParallelMutants = configuredParallelism(configText)
-            fastJvm = configuredFastJvm(configText)
+            var loaded = loadRunConfig(options)
+            var config = loaded.config
+            maxParallelMutants = loaded.maxParallelMutants
+            fastJvm = loaded.fastJvmCommands
             canPublish = false
             canPublish = reportTargetAllowed(options, config)
             if (!canPublish) { throw "Report destination overlaps inputs" }
