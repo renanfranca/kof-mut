@@ -658,8 +658,9 @@ String cliSessionTable(String session) {
 Bool cliSessionHasActiveMember(String table) {
     var lines = table.split("\n")
     for (var i = 1; i < lines.length; i++) {
-        var columns = lines[i].trim().split(" +")
-        if (columns.length > 1 && !columns[1].startsWith("Z")) { return true }
+        List<String> columns = listOf()
+        for (var piece in lines[i].trim().split(" ")) { if (piece != "") { columns.add(piece) } }
+        if (columns.size > 1 && !columns.get(1).startsWith("Z")) { return true }
     }
     return false
 }

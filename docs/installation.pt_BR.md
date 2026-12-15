@@ -62,6 +62,8 @@ Para o prefixo padrão, execute `./install.sh`. Isso atualiza a aplicação e a 
 
 Pacotes com os fontes de runtime antigos precisam desta atualização do KofMut antes de adotar o Kof 0.6.8. Esses fontes podem falhar na inicialização com `SEM021` na atribuição do argumento de reflexão, inclusive em `--version`. Execute novamente o instalador a partir de um checkout com a correção, usando o mesmo prefixo, conforme acima; selecionar outro Kof no `PATH` não substitui os fontes do KofMut no pacote. O pacote corrigido pode então preparar conteúdos compatíveis do Kof sem o checkout, passando pelas verificações comportamentais normais.
 
+Pacotes anteriores ao KofMut 0.3.1 não conseguem preparar o Kof 0.8.0 ou posterior: a preparação de compatibilidade falha antes de qualquer avaliação, e `kof-mut run` retorna 2. Execute novamente o instalador a partir de um checkout com o KofMut 0.3.1 ou posterior, usando o mesmo prefixo, conforme acima; o pacote atualizado passa então a preparar o Kof 0.8.x pelas mesmas verificações comportamentais.
+
 ## Adotar outro Kof
 
 Para instalação atual, selecione uma distribuição oficial existente e execute normalmente a próxima avaliação:

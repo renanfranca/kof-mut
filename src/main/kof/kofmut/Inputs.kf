@@ -5,7 +5,7 @@ import java.util.UUID
 import java.lang.System
 
 record RunOptions(String project, String config, String files, String reportDir, String runId)
-record RunConfig(Int schemaVersion, List<String> sourceRoots, List<String> testRoots, List<String> inputs, List<String> checkCommand, List<String> testCommand, Long commandTimeoutMs, Long budgetMs, Object maxParallelMutants, Object fastJvmCommands)
+record RunConfig(Int schemaVersion, List<String> sourceRoots, List<String> testRoots, List<String> inputs, List<String> checkCommand, List<String> testCommand, Long commandTimeoutMs, Long budgetMs)
 
 String readRequired(String path) {
     var text = File(path).readText()
@@ -66,21 +66,24 @@ void rejectLinkPath(String root, String relative) {
     }
 }
 
-Bool fastJvmCommandsEnabled(RunConfig config) {
-    return config.fastJvmCommands != null && config.fastJvmCommands.toString() == "true"
-}
+record LoadedConfig(RunConfig config, Int maxParallelMutants, Bool fastJvmCommands)
 
 RunConfig loadConfig(RunOptions options) {
+    return loadRunConfig(options).config
+}
+
+LoadedConfig loadRunConfig(RunOptions options) {
     if (!File(options.project).isDirectory()) { throw "Project is not a directory" }
     var text = readRequired(options.config)
-    validateConfigShape(text)
+    var shape = jsonObject(text)
+    validateConfigShape(shape)
     var config = json.decode<RunConfig>(text)
     if (config.schemaVersion != 1 || config.commandTimeoutMs <= 0 || config.budgetMs < 0 || config.sourceRoots.size == 0 || config.testRoots.size == 0 || config.inputs.size == 0 || config.checkCommand.size == 0 || config.testCommand.size == 0) { throw "Invalid configuration" }
     for (var path in config.sourceRoots) { relativeInput(path) }
     for (var path in config.testRoots) { relativeInput(path) }
     for (var path in config.inputs) { relativeInput(path) }
     if (config.checkCommand.get(0) == "" || config.testCommand.get(0) == "") { throw "Command executable must not be empty" }
-    return config
+    return LoadedConfig(config, configuredParallelism(shape), configuredFastJvm(shape))
 }
 
 List<String> loadScope(RunOptions options, RunConfig config) {

@@ -447,7 +447,7 @@ test "configuration and CLI input errors do not execute project commands", "inpu
 
     try {
         if (config != null) {
-            for (var invalid in listOf(config.replace("\"schemaVersion\":1", "\"schemaVersion\":2"), config.replace("\"schemaVersion\":1", "\"schemaVersion\":4294967297"), config.replace("\"budgetMs\":90000", "\"budgetMs\":-1"), config.replace("\"commandTimeoutMs\":10000", "\"commandTimeoutMs\":1.5"), config.replace("\"sourceRoots\":[\"src\"]", "\"sourceRoots\":[4]"), "{}", "not json")) {
+            for (var invalid in listOf(config.replace("\"schemaVersion\":1", "\"schemaVersion\":2"), config.replace("\"schemaVersion\":1", "\"schemaVersion\":4294967297"), config.replace("\"budgetMs\":90000", "\"budgetMs\":-1"), config.replace("\"commandTimeoutMs\":10000", "\"commandTimeoutMs\":1.5"), config.replace("\"sourceRoots\":[\"src\"]", "\"sourceRoots\":[4]"), "{}", "not json", "[" + config + "]", "\"text\"", "null")) {
                 assert(File(root + "/kof-mut.json").writeText(invalid))
                 var result = process.run("env", "KOF_MUT_OBSERVATIONS=" + log, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "-error.json")
                 assert(result.exitCode == 2)
@@ -746,11 +746,11 @@ test "numeric this field remains mutable when a String local has the same name",
 
 record CounterInput(String field, String value, String verdict)
 
-test "check counters are validated before narrowing on baseline and variants", "counters", "check-run-a" {
+test "check counters and diagnostics are validated before narrowing on baseline and variants", "counters", "check-run-a" {
     var root = runProjectCopy()
     assert(process.run("cp", "-a", "src/test/fixtures/mutation-runner", root + "/runner").exitCode == 0)
     assert(File(root + "/src/math/original.txt").writeText(readFixtureSource(root)))
-    var invalid = listOf(CounterInput("filesChecked", "4294967297", "pass"), CounterInput("filesChecked", "4294967296", "pass"), CounterInput("filesChecked", "-4294967295", "pass"), CounterInput("filesChecked", "0", "pass"), CounterInput("filesChecked", "2147483648", "pass"), CounterInput("filesChecked", "1.5", "pass"), CounterInput("filesChecked", "\"1\"", "pass"), CounterInput("errorCount", "4294967296", "pass"), CounterInput("errorCount", "-4294967296", "pass"), CounterInput("errorCount", "4294967297", "reject"), CounterInput("errorCount", "-4294967295", "reject"), CounterInput("errorCount", "-1", "reject"), CounterInput("errorCount", "0.5", "pass"), CounterInput("errorCount", "null", "pass"))
+    var invalid = listOf(CounterInput("filesChecked", "4294967297", "pass"), CounterInput("filesChecked", "4294967296", "pass"), CounterInput("filesChecked", "-4294967295", "pass"), CounterInput("filesChecked", "0", "pass"), CounterInput("filesChecked", "2147483648", "pass"), CounterInput("filesChecked", "1.5", "pass"), CounterInput("filesChecked", "\"1\"", "pass"), CounterInput("errorCount", "4294967296", "pass"), CounterInput("errorCount", "-4294967296", "pass"), CounterInput("errorCount", "4294967297", "reject"), CounterInput("errorCount", "-4294967295", "reject"), CounterInput("errorCount", "-1", "reject"), CounterInput("errorCount", "0.5", "pass"), CounterInput("errorCount", "null", "pass"), CounterInput("diagnostics", "[1]", "pass"), CounterInput("diagnostics", "[null]", "pass"), CounterInput("diagnostics", "[{\"code\":1,\"severity\":\"ERROR\",\"message\":\"m\"}]", "pass"), CounterInput("diagnostics", "{}", "pass"))
 
     try {
         for (var stage in listOf("mutant", "baseline")) {
@@ -771,6 +771,7 @@ test "check counters are validated before narrowing on baseline and variants", "
                     assert(report.mutants.get(0).status == "TestError")
                     assert(report.mutants.get(0).phase == "check")
                     assert(report.mutants.get(0).evidence.contains("Invalid check"))
+                    if (value.field == "diagnostics") { runAssertEvidence(report.mutants.get(0).evidence.contains("Invalid check diagnostic") || value.value == "{}", value.value + ": " + report.mutants.get(0).evidence) }
                 } else {
                     assert(result.exitCode == 2)
                     assert(report.status == "baseline_failed")

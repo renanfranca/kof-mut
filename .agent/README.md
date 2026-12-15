@@ -8,12 +8,15 @@ Current state for maintainers and agents. Product documentation starts at [READM
 
 ## Kof compatibility
 
-- KofMut refuses Kof 0.8.0 and later before any evaluation. Since Kof 0.8.0, `json.decode` into a record field typed `Object` or `List<Object>` throws `JSN006` when the payload has another shape, and `src/main/kof/kofmut/JsonShape.kf` decodes configuration and check output that way before validating it.
-- Until that is fixed, run tests and measurements with a compatible Kof first on PATH. Check which one is active with `kof version`. The install tests also need a second compatible installation in `KOF_MUT_COMPATIBILITY_OTHER` and a UTF-8 locale, for example:
+- KofMut works with Kof 0.7.0 and 0.8.x. Check which one is active with `kof version`.
+- Configuration and `kof check --json` output are validated from `json.decode<Map<String, Object>>` on purpose, in `src/main/kof/kofmut/JsonShape.kf`. The validation must see the original JSON value to reject `"60000"`, `1.0` or `true` in integer fields, and on the Kof 0.8 JVM a record field typed `Object` or `List<Object>` throws `JSN006` even for valid payloads (https://github.com/KofLang/Kof4j/issues/1217). On Kof 0.7.0 a top level array, string or `null` decodes to an empty map instead of throwing, so missing required fields must keep rejecting.
+- `String.split` takes a literal separator since Kof 0.8 and a regular expression before. Use separators that mean the same in both, such as `" "`, `"\n"` or `"\t"`, and skip empty pieces when needed.
+- Do not call `.toString()` on `Int?`, `Long?`, `Double?` or `Troolean` locals: on the JVM it fails with `VerifyError` or crashes the compiler from Kof 0.6.4 to 0.8.1 (https://github.com/KofLang/Kof4j/issues/1218). Use the `Object` value from the map or `"" + value`.
+- The install tests need a second compatible installation in `KOF_MUT_COMPATIBILITY_OTHER` and a UTF-8 locale. Run the check with a chosen Kof first on PATH, for example:
 
   ```bash
-  PATH="$HOME/.local/share/kof/kof-0.7.0-linux-x86_64/bin:$PATH" \
-  KOF_MUT_COMPATIBILITY_OTHER="$HOME/.local/share/kof/kof-0.6.4-linux-x86_64/bin" \
+  PATH="$HOME/.local/share/kof/kof-0.8.1-linux-x86_64/bin:$PATH" \
+  KOF_MUT_COMPATIBILITY_OTHER="$HOME/.local/share/kof/kof-0.8.0-linux-x86_64/bin" \
   LC_ALL=C.UTF-8 ./scripts/check
   ```
 

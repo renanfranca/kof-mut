@@ -33,12 +33,17 @@ if [[ -e src/math/original.txt ]] && ! cmp -s src/math/Calc.kf src/math/original
 if [[ "$mode:$phase" == counter:check ]] && [[ "${5}" == baseline || "$mutant" == true ]]; then
     files=1
     errors=0
-    if [[ "${3}" == filesChecked ]]; then files="${4}"; else errors="${4}"; fi
+    diagnostics='[]'
+    case "${3}" in
+        filesChecked) files="${4}" ;;
+        diagnostics) diagnostics="${4}" ;;
+        *) errors="${4}" ;;
+    esac
     if [[ "${6:-pass}" == reject ]]; then
         printf '{"success":false,"filesChecked":%s,"errorCount":%s,"diagnostics":[{"code":"SYNTHETIC","severity":"ERROR","message":"synthetic rejection"}]}\n' "$files" "$errors"
         exit 1
     fi
-    printf '{"success":true,"filesChecked":%s,"errorCount":%s,"diagnostics":[]}\n' "$files" "$errors"
+    printf '{"success":true,"filesChecked":%s,"errorCount":%s,"diagnostics":%s}\n' "$files" "$errors" "$diagnostics"
     exit 0
 fi
 if [[ "$mode:$phase" == multiple:test ]]; then
