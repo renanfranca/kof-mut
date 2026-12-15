@@ -41,8 +41,7 @@ Map<String, Object> jsonObject(String jsonText) {
     return json.decode<Map<String, Object>>(jsonText)
 }
 
-void validateConfigShape(String jsonText) {
-    var config = jsonObject(jsonText)
+void validateConfigShape(Map<String, Object> config) {
     var parallel = config.get("maxParallelMutants")
     if (parallel != null) {
         if (!jsonInteger(parallel)) { throw "maxParallelMutants must be a JSON integer between 1 and 4" }
@@ -60,14 +59,14 @@ void validateConfigShape(String jsonText) {
     requireStrings(config.get("testCommand"))
 }
 
-Int configuredParallelism(String jsonText) {
-    var parallel = jsonObject(jsonText).get("maxParallelMutants")
+Int configuredParallelism(Map<String, Object> config) {
+    var parallel = config.get("maxParallelMutants")
     if (parallel == null) { return 1 }
     return parallel.toString().toInt()
 }
 
-Bool configuredFastJvm(String jsonText) {
-    var fastJvm = jsonObject(jsonText).get("fastJvmCommands")
+Bool configuredFastJvm(Map<String, Object> config) {
+    var fastJvm = config.get("fastJvmCommands")
     if (fastJvm == null) { return false }
     return fastJvm.toString() == "true"
 }
