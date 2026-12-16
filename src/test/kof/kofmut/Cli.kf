@@ -1232,6 +1232,14 @@ test "slow compilation and mutation trials retain real behavioral approval", "co
             count++
         }
         assert(count == 2, "both detection and survival must complete beyond the old budget")
+        var commandLogs = process.run("/usr/bin/find", project + "/.agent/tmp/m6", "-path", "*/execution/*", "(", "-name", "baseline-check.stderr", "-o", "-name", "baseline-test.stderr", "-o", "-name", "0-check.stderr", "-o", "-name", "0-test.stderr", ")")
+        assert(commandLogs.exitCode == 0, "expected: commandLogs.exitCode == 0")
+        var trialCommands = 0
+        for (var commandLog in commandLogs.stdout.trim().split("\n")) {
+            cliAssertEvidence(compatibilityRead(commandLog).contains("-XX:TieredStopAtLevel=1"), "trial command ran without the fast JVM option: " + commandLog)
+            trialCommands++
+        }
+        cliAssertEvidence(trialCommands == 8, "two trials with four commands each, found: " + commandLogs.stdout)
         var reused = shell.runWith(command, project, mapOf("KOF_MUT_TEST_COMPILE", "refuse"))
         cliAssertEvidence(reused.exitCode == 3, reused.stdout + reused.stderr)
         assert(!reused.stderr.contains("checking compatibility"), "expected: !reused.stderr.contains(\"checking compatibility\")")

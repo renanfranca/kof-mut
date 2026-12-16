@@ -31,6 +31,20 @@ Clean runs, median `reportDurationMs`, `budgetMs: 0`:
 - The `performance` power profile gains another 10% to 16%, but every run then reaches 94 to 100 °C and throttles. Fans at full speed gain only about 3%, less than the spread between sessions.
 - `balanced-performance` (EPP `balance_performance`) behaves like `balanced`.
 
+## Compatibility trial
+
+Measured on 2026-12-15, separately from the SiFuture runs: `kof test tests` on the synthetic project of the compatibility trial, same machine, `balanced` profile, two rounds each. Each trial command has a 10 s limit.
+
+| Kof | JVM option | Alone, median | 28 in parallel, median | 28 in parallel, maximum |
+| --- | --- | ---: | ---: | ---: |
+| 0.8.1 | default | 1.4 s | 13.9 and 14.4 s | 15.7 s |
+| 0.8.1 | fast | 1.2 s | 3.8 and 3.8 s | 4.3 s |
+| 0.7.0 | default | 1.2 s | 10.7 and 13.2 s | 13.7 s |
+| 0.7.0 | fast | 1.0 to 1.1 s | 3.2 and 3.7 s | 3.9 s |
+
+- "Fast" is `-XX:TieredStopAtLevel=1`, which the trial commands use.
+- The 28 parallel copies approximate the contention of `./scripts/check`; they are not the check itself.
+
 ## Identity check
 
 Every A, C and F run produced the same sorted `id<TAB>status<TAB>phase` list. On SiFuture `15f8f4a`, the sha256 of `states.tsv` from `scripts/measure-run` is:
