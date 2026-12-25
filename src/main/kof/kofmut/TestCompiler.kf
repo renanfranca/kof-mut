@@ -1,0 +1,206 @@
+package kofmut
+
+import java.lang.Exception
+import java.lang.Process
+import java.lang.ProcessBuilder
+import java.lang.System
+import java.lang.Thread
+import java.io.OutputStream
+import java.util.concurrent.locks.ReentrantLock
+
+record WarmCompilation(Bool replied, WarmCompileReply reply, String failure, Long nanos)
+
+WarmCompileReply noWarmReply() { return WarmCompileReply(false, "", "", 0, listOf()) }
+record WarmTestSummary(Int summaries, Int failed, Int total, Int failureLines)
+
+Int consecutiveFailuresThatRetireASlot() { return 2 }
+
+class WarmCompilerSlot {
+    Int number
+    List<Process> process = listOf()
+    List<OutputStream> input = listOf()
+    Int failures = 0
+    Int requests = 0
+    Int generation = 0
+
+    constructor(Int identifier) { number = identifier }
+}
+
+String warmRuntimeClasspath() {
+    var jars = ""
+    for (var entry in System.getProperty("java.class.path").split(":")) {
+        if (entry != "" && new java.io.File(entry).isFile()) {
+            if (jars != "") { jars = jars + ":" }
+            jars = jars + entry
+        }
+    }
+    return jars
+}
+
+WarmTestSummary summarizeWarmTests(String stdout) {
+    var summaries = 0
+    var failed = 0
+    var total = 0
+    var failureLines = 0
+    for (var raw in stdout.split("\n")) {
+        var line = raw.trim()
+        if (line.startsWith("FAIL ")) { failureLines++ }
+        if (line.matches("[0-9]+ failed of [0-9]+ tests")) {
+            var fields = line.split(" ")
+            failed = fields[0].toInt()
+            total = fields[3].toInt()
+            summaries++
+        }
+    }
+    return WarmTestSummary(summaries, failed, total, failureLines)
+}
+
+class WarmTestCompiler {
+    ReentrantLock lock = new ReentrantLock()
+    List<WarmCompilerSlot> idle = listOf()
+    Int slots = 0
+    Int capacity
+    String sandbox
+    String logs
+    String testRoot
+    Int expectedTests
+    Long testLimitMs = 0
+    String runtimeClasspath = warmRuntimeClasspath()
+    RunResources resources
+
+    constructor(Int parallel, String temporary, String evidence, String tests, Int baselineTests, RunResources owner) {
+        capacity = parallel
+        sandbox = temporary
+        logs = evidence
+        testRoot = tests
+        expectedTests = baselineTests
+        resources = owner
+    }
+
+    List<WarmCompilerSlot> take() {
+        var taken: List<WarmCompilerSlot> = listOf()
+        lock.lock()
+        try {
+            if (idle.size > 0) {
+                taken.add(idle.get(idle.size - 1))
+                idle.remove(idle.size - 1)
+            } else if (slots < capacity) {
+                slots++
+                taken.add(new WarmCompilerSlot(slots))
+            }
+        } finally { lock.unlock() }
+        return taken
+    }
+
+    void release(WarmCompilerSlot slot) {
+        slot.failures = 0
+        lock.lock()
+        try { idle.add(slot) } finally { lock.unlock() }
+    }
+
+    void fail(WarmCompilerSlot slot) {
+        retire(slot)
+        slot.failures++
+        if (slot.failures < consecutiveFailuresThatRetireASlot()) {
+            lock.lock()
+            try { idle.add(slot) } finally { lock.unlock() }
+        }
+    }
+
+    void retire(WarmCompilerSlot slot) {
+        var running = slot.process
+        slot.process = listOf()
+        slot.input = listOf()
+        for (var child in running) { resources.retire(child) }
+    }
+
+    Bool launch(WarmCompilerSlot slot, Long timeoutMs, Long start, Long budgetMs) {
+        slot.generation++
+        var log = logs + "/warm-compiler-" + slot.number + "-" + slot.generation
+        var argv = new String[5]
+        argv[0] = "setsid"
+        argv[1] = System.getProperty("java.home") + "/bin/java"
+        argv[2] = "-cp"
+        argv[3] = System.getProperty("java.class.path")
+        argv[4] = "kofmut.TestCompilerEntry"
+        var builder = new ProcessBuilder(argv)
+        builder.directory(new java.io.File(sandbox))
+        builder.redirectOutput(new java.io.File(log + ".stdout"))
+        builder.redirectError(new java.io.File(log + ".stderr"))
+        var admitted = resources.startCommand(builder, timeoutMs, start, budgetMs)
+        var child = admitted.child
+        if (child == null) { return false }
+        slot.process = listOf(child)
+        slot.input = listOf(child.getOutputStream())
+        return true
+    }
+
+    WarmCompilation compile(WarmCompilerSlot slot, String project, String output, Long timeoutMs, Long start, Long budgetMs) {
+        var began = System.nanoTime()
+        if (slot.process.size == 0 || !slot.process.get(0).isAlive()) {
+            retire(slot)
+            if (!launch(slot, timeoutMs, start, budgetMs)) { return WarmCompilation(false, noWarmReply(), "compiler process not admitted", System.nanoTime() - began) }
+        }
+        var child = slot.process.get(0)
+        var input = slot.input.get(0)
+        slot.requests++
+        var response = sandbox + "/warm-reply-" + slot.number + "-" + slot.requests + ".json"
+        if (!new java.io.File(output).mkdirs()) { return WarmCompilation(false, noWarmReply(), "cannot create compiler output", System.nanoTime() - began) }
+        var deadline = timeoutMs
+        if (budgetMs > 0 && budgetMs - elapsedMs(start) < deadline) { deadline = budgetMs - elapsedMs(start) }
+        try {
+            var request = json.encode(WarmCompileRequest(project, project + "/" + testRoot, output, response)) + "\n"
+            input.write(request.getBytes())
+            input.flush()
+        } catch (Exception error) { return WarmCompilation(false, noWarmReply(), "cannot send request: " + error.toString(), System.nanoTime() - began) }
+        var sent = System.nanoTime()
+        while (!File(response).isFile()) {
+            if (!child.isAlive()) { return WarmCompilation(false, noWarmReply(), "compiler process exited", System.nanoTime() - began) }
+            if ((System.nanoTime() - sent) / 1000000 >= deadline) { return WarmCompilation(false, noWarmReply(), "compilation exceeded " + deadline + " ms", System.nanoTime() - began) }
+            Thread.sleep(5 as Long)
+        }
+        try {
+            var reply = json.decode<WarmCompileReply>(readRequired(response))
+            File(response).delete()
+            return WarmCompilation(true, reply, "", System.nanoTime() - began)
+        } catch (Exception error) { return WarmCompilation(false, noWarmReply(), "invalid reply: " + error.toString(), System.nanoTime() - began) }
+        catch (String error) { return WarmCompilation(false, noWarmReply(), "invalid reply: " + error, System.nanoTime() - began) }
+    }
+
+    List<String> testCommand(WarmCompileReply reply, String output) {
+        var command = listOf(System.getProperty("java.home") + "/bin/java")
+        for (var flag in reply.jvmFlags) { command.add(flag) }
+        command.add("-cp")
+        command.add(output + ":" + runtimeClasspath)
+        command.add("dev.kof.runtime.KofJvmMain")
+        command.add(reply.mainClass)
+        return command
+    }
+
+    Bool killedBy(CommandResult run) {
+        if (!run.started || run.timeout || run.exitCode != 1) { return false }
+        var summary = summarizeWarmTests(run.stdout)
+        return summary.summaries == 1 && summary.failed > 0 && summary.total == expectedTests && summary.failureLines == summary.failed
+    }
+
+    String killEvidence(CommandResult run) {
+        var summary = summarizeWarmTests(run.stdout)
+        return summary.failed + " failed of " + summary.total + " executed tests; warm test compiler; " + commandSummary(run)
+    }
+
+    String trialRefusal(CommandResult run) {
+        if (!run.started) { return "trial tests did not start" }
+        if (run.timeout) { return "trial tests timed out; " + commandSummary(run) }
+        var summary = summarizeWarmTests(run.stdout)
+        if (run.exitCode == 0 && summary.summaries == 1 && summary.failed == 0 && summary.total == expectedTests) { return "" }
+        return "trial tests exited " + run.exitCode + " with " + summary.failed + " failed of " + summary.total + " tests in " + summary.summaries + " summaries; the official baseline executed " + expectedTests + " tests; " + commandSummary(run)
+    }
+
+    void close() {
+        lock.lock()
+        try {
+            for (var slot in idle) { retire(slot) }
+            idle = listOf()
+        } finally { lock.unlock() }
+    }
+}

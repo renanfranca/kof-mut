@@ -28,7 +28,7 @@ Rejeição válida do check exige exit 1, `success: false` e contagens positivas
 
 ## Mutante
 
-Um mutante é um registro de avaliação de uma alteração selecionada que não foi descartada. `Killed` exige check aprovado e testes concluídos com evidência reconhecida de falha. `Survived` exige check aprovado e testes concluídos sem falhas. Por exemplo, `fixtures/detected` testa o resultado aritmético alterado e produz um `Killed/complete/0`; `fixtures/survived` aceita ambos os resultados e produz um `Survived/complete/1`.
+Um mutante é um registro de avaliação de uma alteração selecionada que não foi descartada. `Killed` exige check aprovado e testes concluídos com evidência reconhecida de falha, exceto com `warmTestCompiler: true`, em que testes compilados pelo [compilador de testes aquecido](cli.pt_BR.md#compilador-de-testes-aquecido) podem detectar um mutante sem `checkCommand`. `Survived` exige check aprovado e testes concluídos sem falhas. Por exemplo, `fixtures/detected` testa o resultado aritmético alterado e produz um `Killed/complete/0`; `fixtures/survived` aceita ambos os resultados e produz um `Survived/complete/1`.
 
 `Timeout`, `TestError` e `Pending` descrevem avaliação inconclusiva, não detecção pelos testes. `CompileError` é um estado histórico mantido no JSON v1; novas rejeições coerentes do compilador são descartes. Veja [estados e contagens](report-format.pt_BR.md#estados-dos-mutantes) para a semântica exata. `complete` descreve conclusão e pode incluir sobreviventes; não é aprovação de qualidade.
 

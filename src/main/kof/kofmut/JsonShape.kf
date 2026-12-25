@@ -50,6 +50,8 @@ void validateConfigShape(Map<String, Object> config) {
     }
     var fastJvm = config.get("fastJvmCommands")
     if (fastJvm != null && !jsonBoolean(fastJvm)) { throw "fastJvmCommands must be a JSON boolean" }
+    var warmCompiler = config.get("warmTestCompiler")
+    if (warmCompiler != null && !jsonBoolean(warmCompiler)) { throw "warmTestCompiler must be a JSON boolean" }
     var schemaVersion = config.get("schemaVersion")
     if (!jsonInteger(schemaVersion) || "" + schemaVersion != "1" || !jsonInteger(config.get("commandTimeoutMs")) || !jsonInteger(config.get("budgetMs"))) { throw "Configuration versions and time limits must be JSON integers" }
     requireStrings(config.get("sourceRoots"))
@@ -65,11 +67,14 @@ Int configuredParallelism(Map<String, Object> config) {
     return parallel.toString().toInt()
 }
 
-Bool configuredFastJvm(Map<String, Object> config) {
-    var fastJvm = config.get("fastJvmCommands")
-    if (fastJvm == null) { return false }
-    return fastJvm.toString() == "true"
+Bool configuredBoolean(Map<String, Object> config, String key) {
+    var value = config.get(key)
+    if (value == null) { return false }
+    return value.toString() == "true"
 }
+
+Bool configuredFastJvm(Map<String, Object> config) { return configuredBoolean(config, "fastJvmCommands") }
+Bool configuredWarmTestCompiler(Map<String, Object> config) { return configuredBoolean(config, "warmTestCompiler") }
 
 void validateCheckShape(String jsonText) {
     var check = jsonObject(jsonText)

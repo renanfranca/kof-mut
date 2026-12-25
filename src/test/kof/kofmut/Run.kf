@@ -4,6 +4,7 @@ import java.lang.Thread
 import java.nio.file.Files
 import java.time.Instant
 import java.util.concurrent.TimeUnit
+import java.util.UUID
 
 record ActualKofVersion(String kof)
 
@@ -2432,5 +2433,392 @@ test "fast JVM commands reaches real kof commands and detects every operator fam
         var logs = evidenceDirectoryOf(report.mutants.get(0).evidence)
         var notice = process.run("grep", "-rlF", "--include=*.stderr", "Picked up JAVA_TOOL_OPTIONS: -XX:TieredStopAtLevel=1", logs)
         runAssertEvidence(notice.exitCode == 0 && notice.stdout.trim() != "", "no command stderr log under " + logs + " shows the option")
+    } finally { assert(Directory(root).delete()) }
+}
+
+void warmTestCompiler(String root, String value) {
+    var original = reportText(root + "/kof-mut.json").trim()
+    assert(File(root + "/kof-mut.json").writeText(original.substring(0, original.length() - 1) + ",\"warmTestCompiler\":" + value + "}"))
+}
+
+test "warm test compiler rejects every value other than a JSON boolean before project commands and internal output", "warm-compiler", "check-run-a" {
+    var root = runProjectCopy()
+    fixtureConfig(root, listOf("touch", root + "/executed"), listOf("touch", root + "/executed"), 10000, 30000)
+    var original = reportText(root + "/kof-mut.json")
+    var source = readFixtureSource(root)
+    try {
+        for (var value in listOf("1", "0", "\"true\"", "[]", "{}", "1.0")) {
+            assert(File(root + "/kof-mut.json").writeText(original))
+            warmTestCompiler(root, value)
+
+            var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json")
+
+            runAssertEvidence(result.exitCode == 2, value + ": " + result.stdout + result.stderr)
+            runAssertEvidence((result.stdout + result.stderr).contains("warmTestCompiler must be a JSON boolean"), value + ": " + result.stdout + result.stderr)
+            runAssertEvidence(!result.stdout.contains("reportPath="), value)
+            runAssertEvidence(!File(root + "/executed").exists(), value)
+            runAssertEvidence(!File(root + "/.kof-mut").exists(), value)
+            assert(readFixtureSource(root) == source)
+        }
+    } finally { assert(Directory(root).delete()) }
+}
+
+List<String> warmCompilerLines(String stdout) {
+    var lines: List<String> = listOf()
+    for (var line in stdout.split("\n")) { if (line.startsWith("warmTestCompiler=")) { lines.add(line) } }
+    return lines
+}
+
+test "warm test compiler reproduces the official baseline of a real Kof project and reports ready", "warm-compiler", "check-run-b" {
+    var root = runProjectCopy()
+    warmTestCompiler(root, "true")
+
+    try {
+        var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports")
+
+        runAssertEvidence(result.exitCode == 0, result.stdout + result.stderr)
+        var lines = warmCompilerLines(result.stdout)
+        runAssertEvidence(lines.size == 1 && lines.get(0) == "warmTestCompiler=ready", result.stdout)
+        var report = readRun(reportPath(result.stdout))
+        assert(report.status == "complete")
+        assert(report.counts.killed == 1)
+    } finally { assert(Directory(root).delete()) }
+}
+
+record WarmComparedRun(Int exitCode, String stdout, List<String> warmLines, List<String> states)
+
+WarmComparedRun runComparedWarm(String root, String name, String runId) {
+    var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports-" + name, "--run-id", runId)
+    var summary = ""
+    for (var line in result.stdout.split("\n")) { if (!line.startsWith("reportPath=") && !line.startsWith("warmTestCompiler=")) { summary = summary + line.replaceAll("/run-[0-9a-f-]+-[0-9]+/", "/run-LOGS/") + "\n" } }
+    var states: List<String> = listOf()
+    var report = readRun(reportPath(result.stdout))
+    for (var mutant in report.mutants) { states.add(mutant.id + " " + mutant.status + " " + mutant.phase) }
+    for (var discarded in readDiscards(reportPath(result.stdout))) { states.add(discarded.id + " discarded " + discarded.phase) }
+    return WarmComparedRun(result.exitCode, summary, warmCompilerLines(result.stdout), states)
+}
+
+test "a project whose test files cannot share one harness disables the warm test compiler and keeps the official states", "warm-compiler", "check-run-a" {
+    var root = runProjectCopy()
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\nrecord Sample(Int value)\ntest \"sum contract\" {\n    assert(new Calc().sum(Sample(2).value, 3) == 5)\n}\n"))
+    assert(File(root + "/tests/Other.kf").writeText("import src.math.Calc\nrecord Sample(Int amount)\ntest \"other\" {\n    assert(new Calc().sum(Sample(1).amount, 1) == 2)\n}\n"))
+    var original = reportText(root + "/kof-mut.json")
+    try {
+        var reference = runComparedWarm(root, "off", "0b6f3c1e-8a2d-4e5f-9c7b-1d2e3f4a5b6c")
+        warmTestCompiler(root, "true")
+
+        var warm = runComparedWarm(root, "on", "0b6f3c1e-8a2d-4e5f-9c7b-1d2e3f4a5b6c")
+
+        runAssertEvidence(reference.warmLines.size == 0, "" + reference.warmLines)
+        runAssertEvidence(warm.warmLines.size == 1 && warm.warmLines.get(0).startsWith("warmTestCompiler=disabled: ") && warm.warmLines.get(0).contains("PKG005"), "" + warm.warmLines)
+        runAssertEvidence(warm.exitCode == reference.exitCode && reference.exitCode == 0, warm.exitCode + " vs " + reference.exitCode)
+        runAssertEvidence(warm.stdout == reference.stdout, warm.stdout + "\nreference:\n" + reference.stdout)
+        runAssertEvidence(json.encode(warm.states) == json.encode(reference.states), json.encode(warm.states) + " vs " + json.encode(reference.states))
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "test output that is not UTF-8 on the intact project disables the warm test compiler and keeps the official states", "warm-compiler", "check-run-b" {
+    var root = runProjectCopy()
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\nimport java.lang.System\ntest \"sum contract\" {\n    System.out.write(255)\n    System.out.write(10)\n    System.out.flush()\n    assert(new Calc().sum(2, 3) == 5)\n}\n"))
+    try {
+        var reference = runComparedWarm(root, "off", "1c7e4d2a-9b3f-4c6d-8e5a-2f1b3c4d5e6f")
+        warmTestCompiler(root, "true")
+
+        var warm = runComparedWarm(root, "on", "1c7e4d2a-9b3f-4c6d-8e5a-2f1b3c4d5e6f")
+
+        runAssertEvidence(warm.warmLines.size == 1 && warm.warmLines.get(0).startsWith("warmTestCompiler=disabled: "), warm.stdout + warm.warmLines)
+        runAssertEvidence(warm.exitCode == reference.exitCode && reference.exitCode == 0, warm.exitCode + " vs " + reference.exitCode + "\n" + warm.stdout)
+        runAssertEvidence(warm.stdout == reference.stdout, warm.stdout + "\nreference:\n" + reference.stdout)
+        runAssertEvidence(json.encode(warm.states) == json.encode(reference.states), json.encode(warm.states) + " vs " + json.encode(reference.states))
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "mutant test output that is not UTF-8 leaves the mutant to the official commands", "warm-compiler", "check-run-a" {
+    var root = runProjectCopy()
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\nimport java.lang.System\ntest \"sum contract\" {\n    if (new Calc().sum(2, 3) != 5) {\n        System.out.write(255)\n        System.out.write(10)\n        System.out.flush()\n    }\n    assert(new Calc().sum(2, 3) == 5)\n}\n"))
+    warmTestCompiler(root, "true")
+
+    try {
+        var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports")
+
+        runAssertEvidence(result.exitCode == 0, result.stdout + result.stderr)
+        runAssertEvidence(json.encode(warmCompilerLines(result.stdout)) == "[\"warmTestCompiler=ready\"]", result.stdout)
+        var report = readRun(reportPath(result.stdout))
+        assert(report.status == "complete")
+        assert(report.mutants.size == 1)
+        var mutant = report.mutants.get(0)
+        runAssertEvidence(mutant.status == "Killed" && mutant.phase == "test", mutant.status + " " + mutant.phase + " " + mutant.evidence)
+        runAssertEvidence(!mutant.evidence.contains("warm test compiler") && mutant.evidence.contains("-test.stdout; stderr: "), mutant.evidence)
+    } finally { assert(Directory(root).delete()) }
+}
+
+void recordingCheck(String root) {
+    assert(File(root + "/runner").writeText("#!/usr/bin/env bash\nset -euo pipefail\nif [[ -e state ]]; then printf 'dirty\\n'; else printf 'clean\\n'; fi >> " + root + "/observed-check\nexec kof check src/math/Calc.kf --json\n"))
+    assert(process.run("chmod", "+x", root + "/runner").exitCode == 0)
+    fixtureConfig(root, listOf("./runner"), listOf("kof", "test", "tests"), 120000, 600000)
+    warmTestCompiler(root, "true")
+}
+
+List<String> observedChecks(String root) {
+    var lines: List<String> = listOf()
+    var text = File(root + "/observed-check").readText()
+    if (text != null) { for (var line in text.split("\n")) { if (line != "") { lines.add(line) } } }
+    return lines
+}
+
+test "warm test compiler kills every operator family without running the check command for mutants", "warm-compiler", "check-run-b" {
+    var root = runProjectCopy()
+    assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc { Bool less(Int a, Int b) { return a < b } Bool equal(Int a, Int b) { return a == b } Bool both(Bool a, Bool b) { return a && b } Bool enabled() { return true } Int sum(Int a, Int b) { return a + b } }\n"))
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"families\" { var c = new Calc() assert(!c.less(2, 2)) assert(c.equal(2, 2)) assert(!c.both(true, false)) assert(c.enabled()) assert(c.sum(2, 3) == 5) }"))
+    recordingCheck(root)
+
+    try {
+        var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports")
+
+        runAssertEvidence(result.exitCode == 0, result.stdout + result.stderr)
+        runAssertEvidence(warmCompilerLines(result.stdout).size == 1 && warmCompilerLines(result.stdout).get(0) == "warmTestCompiler=ready", result.stdout)
+        var report = readRun(reportPath(result.stdout))
+        assert(report.status == "complete")
+        assert(report.counts.killed == 5)
+        for (var mutant in report.mutants) {
+            runAssertEvidence(mutant.status == "Killed" && mutant.phase == "test", mutant.id + " " + mutant.status + " " + mutant.phase)
+            runAssertEvidence(mutant.evidence.contains(" failed of 1 executed tests; warm test compiler; stdout: ") && mutant.evidence.contains("-warm.stdout; stderr: "), mutant.evidence)
+        }
+        runAssertEvidence(json.encode(observedChecks(root)) == "[\"clean\"]", "check command calls: " + observedChecks(root))
+        var rows = reportText(evidenceDirectoryOf(report.mutants.get(0).evidence) + "/timings.tsv").split("\n")
+        runAssertEvidence(rows[0].endsWith("\ttotalMs\twarmCompileMs\twarmTestMs"), rows[0])
+        for (var i = 1; i < rows.length; i++) { if (rows[i] != "") { runAssertEvidence(rows[i].split("\t", -1).length == 12, rows[i]) } }
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "warm test compiler leaves survivors to the official commands on a clean copy that tests can read by relative path", "warm-compiler", "check-run-a" {
+    var root = runProjectCopy()
+    assert(File(root + "/src/math/data.txt").writeText("five\n"))
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"sum contract\" {\n    assert(File(\"src/math/data.txt\").readText() == \"five\\n\")\n    assert(File(\"state\").writeText(\"written by tests\"))\n    assert(new Calc().sum(5, 0) == 5)\n}\n"))
+    recordingCheck(root)
+
+    try {
+        var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports")
+
+        runAssertEvidence(result.exitCode == 1, result.stdout + result.stderr)
+        runAssertEvidence(warmCompilerLines(result.stdout).size == 1 && warmCompilerLines(result.stdout).get(0) == "warmTestCompiler=ready", result.stdout)
+        var report = readRun(reportPath(result.stdout))
+        assert(report.counts.survived == 1)
+        var mutant = report.mutants.get(0)
+        runAssertEvidence(mutant.status == "Survived" && mutant.phase == "test", mutant.status + " " + mutant.phase)
+        runAssertEvidence(!mutant.evidence.contains("warm test compiler") && mutant.evidence.contains("-test.stdout; stderr: "), mutant.evidence)
+        runAssertEvidence(json.encode(observedChecks(root)) == "[\"clean\",\"clean\"]", "check command saw: " + observedChecks(root))
+        assert(!File(root + "/state").exists())
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "a mutant the compiler rejects is discarded by the check command, not killed by the warm test compiler", "warm-compiler", "check-run-b" {
+    var root = runProjectCopy()
+    assert(process.run("cp", "-a", "fixtures/invalid/.", root).exitCode == 0)
+    warmTestCompiler(root, "true")
+
+    try {
+        var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports")
+
+        runAssertEvidence(result.exitCode == 3, result.stdout + result.stderr)
+        runAssertEvidence(warmCompilerLines(result.stdout).size == 1 && warmCompilerLines(result.stdout).get(0) == "warmTestCompiler=ready", result.stdout)
+        var report = readRun(reportPath(result.stdout))
+        assert(report.status == "no_mutants")
+        assert(report.counts.candidates == 0)
+        var discarded = readDiscards(reportPath(result.stdout))
+        assert(discarded.size == 1)
+        assert(discarded.get(0).phase == "check")
+        assert(discarded.get(0).evidence.contains("ARITH001"))
+    } finally { assert(Directory(root).delete()) }
+}
+
+void realKofConfig(String root, Long timeout, Long budget) {
+    assert(File(root + "/kof-mut.json").writeText(json.encode(FixtureConfig(1, listOf("src"), listOf("tests"), listOf("kof.toml", "src", "tests"), listOf("kof", "check", "src/math/Calc.kf", "--json"), listOf("kof", "test", "tests"), timeout, budget))))
+}
+
+List<String> markedProcesses(String marker) {
+    var found = process.run("bash", "-c", "grep -lasF -- \"$1\" /proc/[0-9]*/environ || true", "bash", marker)
+    var pids: List<String> = listOf()
+    for (var line in found.stdout.split("\n")) { if (line.startsWith("/proc/")) { pids.add(line.split("/")[2]) } }
+    return pids
+}
+
+String processDescription(List<String> pids) {
+    var text = ""
+    for (var pid in pids) { text = text + pid + ": " + process.run("ps", "-o", "args=", "-p", pid).stdout.trim() + "\n" }
+    return text
+}
+
+test "a mutant that loops forever reaches the official timeout and leaves no process behind", "warm-compiler", "check-run-a" {
+    var root = runProjectCopy()
+    assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    Bool stop() { return true }\n    Int sum(Int a, Int b) {\n        while (!stop()) { }\n        return 5\n    }\n}\n"))
+    realKofConfig(root, 30000, 600000)
+    warmTestCompiler(root, "true")
+    var marker = "KOF_MUT_WARM_MARK=" + UUID.randomUUID().toString()
+
+    try {
+        var result = process.run("env", marker, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports")
+
+        runAssertEvidence(result.exitCode == 3, result.stdout + result.stderr)
+        runAssertEvidence(warmCompilerLines(result.stdout).size == 1 && warmCompilerLines(result.stdout).get(0) == "warmTestCompiler=ready", result.stdout)
+        var report = readRun(reportPath(result.stdout))
+        assert(report.status == "incomplete")
+        assert(report.counts.candidates == 1)
+        var mutant = report.mutants.get(0)
+        runAssertEvidence(mutant.status == "Timeout" && mutant.phase == "test", mutant.status + " " + mutant.phase + " " + mutant.evidence)
+        runAssertEvidence(mutant.evidence.startsWith("test timeout; stdout: ") && mutant.evidence.contains("-test.stdout"), mutant.evidence)
+        var left = markedProcesses(marker)
+        runAssertEvidence(left.size == 0, processDescription(left))
+    } finally { assert(Directory(root).delete()) }
+}
+
+void mixedOutcomeProject(String root, Int parallel) {
+    assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    Int sum(Int a, Int b) { return a + b }\n    Int diff(Int a, Int b) { return a - b }\n    Int scale(Int a) { return a * 1 }\n    Int half(Int a) { return a / 2 }\n    Int broken() { return 7 * 0 }\n    Bool less(Int a, Int b) { return a < b }\n    Bool more(Int a, Int b) { return a > b }\n    Bool atMost(Int a, Int b) { return a <= b }\n    Bool same(Int a, Int b) { return a == b }\n    Bool other(Int a, Int b) { return a != b }\n    Bool both(Bool a, Bool b) { return a && b }\n    Bool either(Bool a, Bool b) { return a || b }\n    Bool on() { return true }\n    Bool off() { return false }\n}\n"))
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"mixed\" {\n    var c = new Calc()\n    assert(c.sum(2, 3) == 5)\n    assert(c.diff(5, 3) == 2)\n    assert(c.scale(4) == 4)\n    assert(!c.less(2, 2))\n    assert(c.more(3, 2))\n    assert(c.same(2, 2))\n    assert(!c.both(true, false))\n    assert(c.on())\n}\n"))
+    realKofConfig(root, 120000, 600000)
+    parallelLimit(root, "" + parallel)
+}
+
+void assertMixedOutcomes(WarmComparedRun run) {
+    var killed = 0
+    var survived = 0
+    var discarded = 0
+    for (var state in run.states) {
+        if (state.contains(" Killed ")) { killed++ }
+        if (state.contains(" Survived ")) { survived++ }
+        if (state.contains(" discarded ")) { discarded++ }
+    }
+    runAssertEvidence(run.states.size >= 12 && killed > 0 && survived > 0 && discarded > 0, json.encode(run.states))
+}
+
+test "four parallel slots give the same mutant identities, states, phases and order with and without the warm test compiler", "warm-compiler", "check-run-b" {
+    var root = runProjectCopy()
+    mixedOutcomeProject(root, 4)
+    try {
+        var reference = runComparedWarm(root, "off", "6a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d")
+        assertMixedOutcomes(reference)
+        warmTestCompiler(root, "true")
+
+        var warm = runComparedWarm(root, "on", "6a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d")
+
+        runAssertEvidence(json.encode(warm.warmLines) == "[\"warmTestCompiler=ready\"]", "" + warm.warmLines)
+        runAssertEvidence(json.encode(warm.states) == json.encode(reference.states), json.encode(warm.states) + "\nreference:\n" + json.encode(reference.states))
+        runAssertEvidence(warm.exitCode == reference.exitCode && warm.exitCode == 1, warm.exitCode + " vs " + reference.exitCode)
+        runAssertEvidence(warm.stdout == reference.stdout, warm.stdout + "\nreference:\n" + reference.stdout)
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "a compiler process killed during a run keeps the states and exit of the official commands", "warm-compiler", "check-run-a" {
+    var root = runProjectCopy()
+    mixedOutcomeProject(root, 1)
+    var marker = "KOF_MUT_WARM_MARK=" + UUID.randomUUID().toString()
+    var log = root + "/killed"
+    try {
+        var reference = runComparedWarm(root, "off", "7b2e3d4c-5f6a-4b7c-9d8e-0f1a2b3c4d5e")
+        warmTestCompiler(root, "true")
+        assert(Directory(log).createDirectories())
+        var argv = new String[12]
+        argv[0] = "env"; argv[1] = marker; argv[2] = "./bin/kof-mut"; argv[3] = "run"; argv[4] = "--project"; argv[5] = root
+        argv[6] = "--files"; argv[7] = root + "/scope.json"; argv[8] = "--report-dir"; argv[9] = root + "/reports-killed"
+        argv[10] = "--run-id"; argv[11] = "7b2e3d4c-5f6a-4b7c-9d8e-0f1a2b3c4d5e"
+        var builder = new java.lang.ProcessBuilder(argv)
+        builder.redirectOutput(new java.io.File(log + "/stdout"))
+        builder.redirectError(new java.io.File(log + "/stderr"))
+        var child = builder.start()
+        child.getOutputStream().close()
+        var waited = System.nanoTime()
+        while (!reportText(log + "/stdout").contains("warmTestCompiler=") && child.isAlive() && (System.nanoTime() - waited) / 1000000 < 120000) { Thread.sleep(20 as Long) }
+        runAssertEvidence(reportText(log + "/stdout").contains("warmTestCompiler=ready"), reportText(log + "/stdout") + reportText(log + "/stderr"))
+        var killed = 0
+        for (var pid in markedProcesses(marker)) {
+            if (process.run("ps", "-o", "args=", "-p", pid).stdout.contains("kofmut.TestCompilerEntry")) {
+                if (process.run("kill", "-KILL", pid).exitCode == 0) { killed++ }
+            }
+        }
+
+        assert(child.waitFor(300000 as Long, TimeUnit.MILLISECONDS))
+
+        runAssertEvidence(killed == 1, "compiler processes killed: " + killed)
+        var stdout = reportText(log + "/stdout")
+        var report = readRun(reportPath(stdout))
+        var states: List<String> = listOf()
+        for (var mutant in report.mutants) { states.add(mutant.id + " " + mutant.status + " " + mutant.phase) }
+        for (var discarded in readDiscards(reportPath(stdout))) { states.add(discarded.id + " discarded " + discarded.phase) }
+        runAssertEvidence(json.encode(states) == json.encode(reference.states), json.encode(states) + "\nreference:\n" + json.encode(reference.states))
+        runAssertEvidence(child.exitValue() == reference.exitCode, child.exitValue() + " vs " + reference.exitCode)
+        var restarted = process.run("bash", "-c", "ls \"$1\"/warm-compiler-1-2.stderr", "bash", evidenceDirectoryOf(report.mutants.get(0).evidence))
+        runAssertEvidence(restarted.exitCode == 0, "the slot did not start a new compiler process: " + restarted.stderr)
+        var left = markedProcesses(marker)
+        runAssertEvidence(left.size == 0, processDescription(left))
+    } finally { assert(Directory(root).delete()) }
+}
+
+void instantBaselineCommands(String root, Long timeout, Long budget) {
+    assert(File(root + "/runner").writeText("#!/usr/bin/env bash\nif [[ \"$1\" == check ]]; then printf '{\"success\":true,\"filesChecked\":1,\"errorCount\":0,\"diagnostics\":[]}\\n'; exit 0; fi\nprintf 'SUITE tests/Suite.kf (1 tests)\\nPASS sum contract\\n0 failed of 1 tests\\n1 passed, 0 failed\\n'\n"))
+    assert(process.run("chmod", "+x", root + "/runner").exitCode == 0)
+    fixtureConfig(root, listOf("./runner", "check"), listOf("./runner", "test"), timeout, budget)
+    warmTestCompiler(root, "true")
+}
+
+Process startMarkedRun(String root, String log, String marker, String runId) {
+    assert(Directory(log).createDirectories())
+    assert(Directory(root + "/java-tmp").createDirectories())
+    var argv = new String[13]
+    argv[0] = "env"; argv[1] = marker; argv[2] = "JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=" + root + "/java-tmp"
+    argv[3] = "./bin/kof-mut"; argv[4] = "run"; argv[5] = "--project"; argv[6] = root
+    argv[7] = "--files"; argv[8] = root + "/scope.json"; argv[9] = "--report-dir"; argv[10] = root + "/reports"
+    argv[11] = "--run-id"; argv[12] = runId
+    var builder = new java.lang.ProcessBuilder(argv)
+    builder.redirectOutput(new java.io.File(log + "/stdout"))
+    builder.redirectError(new java.io.File(log + "/stderr"))
+    var child = builder.start()
+    child.getOutputStream().close()
+    return child
+}
+
+String leftSandboxes(String root) { return process.run("bash", "-c", "ls -d \"$1\"/java-tmp/kofmut-* 2>/dev/null || true", "bash", root).stdout.trim() }
+
+Int stopCompilerProcesses(String marker) {
+    var stopped = 0
+    for (var pid in markedProcesses(marker)) {
+        if (process.run("ps", "-o", "args=", "-p", pid).stdout.contains("kofmut.TestCompilerEntry") && process.run("kill", "-STOP", pid).exitCode == 0) { stopped++ }
+    }
+    return stopped
+}
+
+Bool compilerStarted(String runId) { return process.run("bash", "-c", "ls .agent/tmp/run-\"$1\"-*/warm-compiler-1-1.stderr", "bash", runId).exitCode == 0 }
+
+test "budget expiry, INT and TERM while the warm test compiler compiles keep their statuses and leave no process or sandbox", "warm-compiler", "check-run-b" {
+    var root = runProjectCopy()
+    try {
+        for (var scenario in listOf("budget", "INT", "TERM")) {
+            var budget: Long = 600000
+            if (scenario == "budget") { budget = 8000 }
+            instantBaselineCommands(root, 120000, budget)
+            var marker = "KOF_MUT_WARM_MARK=" + UUID.randomUUID().toString()
+            var runId = UUID.randomUUID().toString()
+            var log = root + "/" + scenario
+
+            var child = startMarkedRun(root, log, marker, runId)
+            var waited = System.nanoTime()
+            var stopped = 0
+            while ((!compilerStarted(runId) || (scenario == "budget" && stopped == 0)) && child.isAlive() && (System.nanoTime() - waited) / 1000000 < 120000) {
+                if (scenario == "budget") { stopped = stopCompilerProcesses(marker) }
+                Thread.sleep(10 as Long)
+            }
+            runAssertEvidence(compilerStarted(runId), scenario + ": " + reportText(log + "/stdout") + reportText(log + "/stderr"))
+            if (scenario == "budget") { runAssertEvidence(stopped > 0, "no compiler process was stopped: " + reportText(log + "/stdout") + reportText(log + "/stderr")) }
+            if (scenario != "budget") { assert(process.run("kill", "-" + scenario, "" + child.pid()).exitCode == 0) }
+            assert(child.waitFor(60000 as Long, TimeUnit.MILLISECONDS))
+
+            var expected = 3
+            if (scenario == "INT") { expected = 130 }
+            if (scenario == "TERM") { expected = 143 }
+            runAssertEvidence(child.exitValue() == expected, scenario + " exit " + child.exitValue() + ": " + reportText(log + "/stdout") + reportText(log + "/stderr"))
+            if (scenario == "budget") { runAssertEvidence(readRun(reportPath(reportText(log + "/stdout"))).status == "incomplete", reportText(log + "/stdout")) }
+            var left = markedProcesses(marker)
+            runAssertEvidence(left.size == 0, scenario + ": " + processDescription(left))
+            runAssertEvidence(leftSandboxes(root) == "", scenario + " sandbox left: " + leftSandboxes(root))
+        }
     } finally { assert(Directory(root).delete()) }
 }

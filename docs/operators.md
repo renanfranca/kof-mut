@@ -28,7 +28,7 @@ A valid check rejection requires exit 1, `success: false` and positive error cou
 
 ## Mutant
 
-A mutant is an evaluation record for a selected change that has not been discarded. `Killed` requires an approved check and completed tests with recognized failure evidence. `Survived` requires an approved check and completed tests without failures. For example, `fixtures/detected` tests the changed arithmetic result and yields one `Killed/complete/0`; `fixtures/survived` accepts both results and yields one `Survived/complete/1`.
+A mutant is an evaluation record for a selected change that has not been discarded. `Killed` requires an approved check and completed tests with recognized failure evidence, except with `warmTestCompiler: true`, where tests compiled by the [warm test compiler](cli.md#warm-test-compiler) can kill a mutant without `checkCommand`. `Survived` requires an approved check and completed tests without failures. For example, `fixtures/detected` tests the changed arithmetic result and yields one `Killed/complete/0`; `fixtures/survived` accepts both results and yields one `Survived/complete/1`.
 
 `Timeout`, `TestError` and `Pending` describe inconclusive evaluation, not detection by tests. `CompileError` is a historical status retained in JSON v1; new coherent compiler rejections are discards. See [states and counts](report-format.md#mutant-states) for exact semantics. `complete` describes completion and can include survivors; it is not quality approval.
 

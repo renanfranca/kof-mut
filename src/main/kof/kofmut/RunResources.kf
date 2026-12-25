@@ -121,12 +121,27 @@ class RunResources implements Runnable {
         acquire()
         try {
             if (admissionClosed || budgetExpired(start, budgetMs)) { stopCommands(budgetExpired(start, budgetMs)) }
-            else if (active.contains(child)) {
-                var cleanupStart = System.nanoTime()
-                try { terminateGroups(listOf(child), cleanupStart) }
-                catch (Exception error) { stopClock = cleanupStart; admissionClosed = true; throw error.toString() }
-            }
+            else { terminateOwnGroup(child) }
         } finally { lock.unlock() }
+    }
+
+    void terminateOwnGroup(Process child) {
+        if (!active.contains(child)) { return }
+        var cleanupStart = System.nanoTime()
+        try { terminateGroups(listOf(child), cleanupStart) }
+        catch (Exception error) { stopClock = cleanupStart; admissionClosed = true; throw error.toString() }
+    }
+
+    void retire(Process child) {
+        acquire()
+        try { terminateOwnGroup(child) }
+        finally { lock.unlock() }
+    }
+
+    Bool fallbackAllowed() {
+        acquire()
+        try { return !cancelled && !admissionClosed }
+        finally { lock.unlock() }
     }
 
     Bool commandInterrupted(Process child) {

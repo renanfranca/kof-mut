@@ -79,7 +79,7 @@ Use this decision table after structural and identity validation. Exact definiti
 
 | Candidate evidence | Decision |
 | --- | --- |
-| `Killed` | Recognized test failure after approved check; counts as detection. It cannot override an overall error/inconclusion. |
+| `Killed` | Recognized test failure after approved check, or without check through the [warm test compiler](cli.md#warm-test-compiler); counts as detection. It cannot override an overall error/inconclusion. |
 | `Survived` | Tests passed that change. Inspect behavior, expression and tests; survival alone proves neither equivalence nor missing coverage. |
 | `Timeout` | Deadline interrupted check/test; inconclusive. Review phase, cleanup and suitable limits. |
 | `TestError` | Evidence/runner/task/cleanup failure; inconclusive or overall error. Diagnose logs. |

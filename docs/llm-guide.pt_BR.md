@@ -79,7 +79,7 @@ Use esta tabela de decisão após validar estrutura e identidade. As definiçõe
 
 | Evidência do candidato | Decisão |
 | --- | --- |
-| `Killed` | Falha reconhecida de teste após check aprovado; conta como detecção. Não pode superar erro/inconclusão geral. |
+| `Killed` | Falha reconhecida de teste após check aprovado, ou sem check pelo [compilador de testes aquecido](cli.pt_BR.md#compilador-de-testes-aquecido); conta como detecção. Não pode superar erro/inconclusão geral. |
 | `Survived` | Testes passaram com essa alteração. Inspecione comportamento, expressão e testes; sobrevivência sozinha não comprova equivalência nem ausência de cobertura. |
 | `Timeout` | Prazo interrompeu check/teste; inconclusivo. Reveja fase, limpeza e limites adequados. |
 | `TestError` | Falha de evidência/runner/tarefa/limpeza; inconclusivo ou erro geral. Diagnostique logs. |

@@ -1,0 +1,104 @@
+package kofmut
+
+import java.lang.Class
+import java.lang.Exception
+import java.lang.System
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.Reader
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.util.ArrayList
+import dev.kof.compiler.CompilerDriver
+import dev.kof.compiler.Diagnostic
+import dev.kof.compiler.KofProjectConfig
+import dev.kof.compiler.Target
+
+record WarmCompileRequest(String project, String testRoot, String output, String response)
+record WarmCompileReply(Bool success, String mainClass, String diagnostics, Int sources, List<String> jvmFlags)
+
+Path warmPath(String path) { return new java.io.File(path).toPath() }
+
+List<String> warmWalk(String root) {
+    var found: List<String> = listOf()
+    var stream = Files.walk(warmPath(root))
+    try {
+        var paths = stream.iterator()
+        while (paths.hasNext()) { found.add(paths.next().toString()) }
+    } finally { stream.close() }
+    return found
+}
+
+List<String> warmTestSources(String testRoot) {
+    var sources: List<String> = listOf()
+    for (var path in warmWalk(testRoot)) {
+        var name = path.toLowerCase()
+        if (name.endsWith(".kf") || name.endsWith(".kof") || name.endsWith(".ptkf")) { sources.add(path) }
+    }
+    sources.sort()
+    return sources
+}
+
+String warmMainClass(String output) {
+    var candidates: List<String> = listOf()
+    for (var path in warmWalk(output)) {
+        if (path.endsWith(".class")) { candidates.add(path.substring(output.length() + 1).replace(".class", "").replace("/", ".")) }
+    }
+    for (var candidate in candidates) { if (candidate.endsWith(".Main") || candidate == "Main") { return candidate } }
+    if (candidates.size == 0) { return "" }
+    return candidates.get(candidates.size - 1)
+}
+
+List<String> capturedTestJvmFlags() {
+    var flags: List<String> = listOf()
+    var stdio = Class.forName("dev.kof.cli.KofStdio")
+    var method = stdio.getDeclaredMethod("capturedJvmFlags", new Class[0])
+    method.setAccessible(true)
+    var captured = method.invoke(null, new Object[0]) as java.util.List<String>
+    var values = captured.iterator()
+    while (values.hasNext()) { flags.add(values.next() as String) }
+    return flags
+}
+
+WarmCompileReply compileWarmRequest(WarmCompileRequest request) {
+    var project = warmPath(request.project)
+    var config = KofProjectConfig.load(project)
+    var application = KofProjectConfig.resolveSourceRoot(project, config.sourceApp(), null)
+    var driver = new CompilerDriver()
+    if (application != null && Files.isDirectory(application)) {
+        var roots = new ArrayList<Path>()
+        roots.add(application)
+        driver.setDependencySourceRoots(roots)
+    }
+    var names = warmTestSources(request.testRoot)
+    var sources = new ArrayList<Path>()
+    for (var name in names) { sources.add(warmPath(name)) }
+    var result = driver.compileForTestsSources(sources, warmPath(request.output), Target.JVM, warmPath(request.testRoot))
+    var diagnostics = ""
+    var reported = result.diagnostics().getDiagnostics().iterator()
+    while (reported.hasNext()) { diagnostics = diagnostics + (reported.next() as Diagnostic).format() + "\n" }
+    var mainClass = ""
+    if (result.success()) { mainClass = warmMainClass(request.output) }
+    return WarmCompileReply(result.success() && mainClass != "", mainClass, diagnostics, names.size, capturedTestJvmFlags())
+}
+
+WarmCompileReply answerWarmRequest(WarmCompileRequest request) {
+    try { return compileWarmRequest(request) }
+    catch (Exception error) { return WarmCompileReply(false, "", "compiler exception: " + error.toString(), 0, listOf()) }
+}
+
+class TestCompilerEntry {
+    static void main(String[] arguments) {
+        var reader = new BufferedReader(new InputStreamReader(System.in) as Reader)
+        var line = reader.readLine()
+        while (line != null) {
+            var request = json.decode<WarmCompileRequest>(line)
+            var staging = request.response + ".tmp"
+            if (!File(staging).writeText(json.encode(answerWarmRequest(request)))) { process.exit(2) }
+            var published = Files.move(warmPath(staging), warmPath(request.response), StandardCopyOption.ATOMIC_MOVE)
+            line = reader.readLine()
+        }
+        process.exit(0)
+    }
+}
