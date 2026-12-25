@@ -66,7 +66,7 @@ void rejectLinkPath(String root, String relative) {
     }
 }
 
-record LoadedConfig(RunConfig config, Int maxParallelMutants, Bool fastJvmCommands)
+record LoadedConfig(RunConfig config, Int maxParallelMutants, Bool fastJvmCommands, Bool warmTestCompiler)
 
 RunConfig loadConfig(RunOptions options) {
     return loadRunConfig(options).config
@@ -83,7 +83,7 @@ LoadedConfig loadRunConfig(RunOptions options) {
     for (var path in config.testRoots) { relativeInput(path) }
     for (var path in config.inputs) { relativeInput(path) }
     if (config.checkCommand.get(0) == "" || config.testCommand.get(0) == "") { throw "Command executable must not be empty" }
-    return LoadedConfig(config, configuredParallelism(shape), configuredFastJvm(shape))
+    return LoadedConfig(config, configuredParallelism(shape), configuredFastJvm(shape), configuredWarmTestCompiler(shape))
 }
 
 List<String> loadScope(RunOptions options, RunConfig config) {

@@ -30,6 +30,8 @@ class PhaseTimings {
     Long? test = null
     Long? testRelease = null
     Long? remove = null
+    Long? warmCompile = null
+    Long? warmTest = null
     Long total = 0
 }
 
@@ -38,9 +40,13 @@ String millisecondsCell(Long? nanos) {
     return "" + (nanos / 1000000)
 }
 
-String timingRow(String index, PhaseTimings timings) {
-    return index + "\t" + millisecondsCell(timings.lockWait) + "\t" + millisecondsCell(timings.prepare) + "\t" + millisecondsCell(timings.validate) + "\t" + millisecondsCell(timings.check) + "\t" + millisecondsCell(timings.checkRelease) + "\t" + millisecondsCell(timings.test) + "\t" + millisecondsCell(timings.testRelease) + "\t" + millisecondsCell(timings.remove) + "\t" + millisecondsCell(timings.total) + "\n"
+String timingRow(String index, PhaseTimings timings, Bool warmColumns) {
+    var row = index + "\t" + millisecondsCell(timings.lockWait) + "\t" + millisecondsCell(timings.prepare) + "\t" + millisecondsCell(timings.validate) + "\t" + millisecondsCell(timings.check) + "\t" + millisecondsCell(timings.checkRelease) + "\t" + millisecondsCell(timings.test) + "\t" + millisecondsCell(timings.testRelease) + "\t" + millisecondsCell(timings.remove) + "\t" + millisecondsCell(timings.total)
+    if (warmColumns) { row = row + "\t" + millisecondsCell(timings.warmCompile) + "\t" + millisecondsCell(timings.warmTest) }
+    return row + "\n"
 }
+
+String singleLine(String text) { return text.trim().replace("\n", " | ") }
 
 class MutationRun {
     RunOptions options
@@ -57,6 +63,8 @@ class MutationRun {
     String reportPath = ""
     Int maxParallelMutants = 1
     Bool fastJvm = false
+    Bool warmRequested = false
+    WarmTestCompiler? warm = null
     RunResources resources = new RunResources()
     PhaseTimings baselineTimings = new PhaseTimings()
     List<PhaseTimings> candidateTimings = listOf()
@@ -74,6 +82,7 @@ class MutationRun {
             var config = loaded.config
             maxParallelMutants = loaded.maxParallelMutants
             fastJvm = loaded.fastJvmCommands
+            warmRequested = loaded.warmTestCompiler
             canPublish = false
             canPublish = reportTargetAllowed(options, config)
             if (!canPublish) { throw "Report destination overlaps inputs" }
@@ -139,10 +148,12 @@ class MutationRun {
 
     void writeTimings() {
         try {
-            var text = "index\tlockWaitMs\tprepareMs\tvalidateMs\tcheckMs\tcheckReleaseMs\ttestMs\ttestReleaseMs\tremoveMs\ttotalMs\n" + timingRow("baseline", baselineTimings)
+            var header = "index\tlockWaitMs\tprepareMs\tvalidateMs\tcheckMs\tcheckReleaseMs\ttestMs\ttestReleaseMs\tremoveMs\ttotalMs"
+            if (warmRequested) { header = header + "\twarmCompileMs\twarmTestMs" }
+            var text = header + "\n" + timingRow("baseline", baselineTimings, warmRequested)
             for (var index = 0; index < candidateTimings.size; index++) {
                 var timings = candidateTimings.get(index)
-                if (timings.evaluated) { text = text + timingRow("" + index, timings) }
+                if (timings.evaluated) { text = text + timingRow("" + index, timings, warmRequested) }
             }
             var written = File(logs + "/timings.tsv").writeText(text)
         } catch (Exception unusableEvidenceDirectory) { }
@@ -150,6 +161,7 @@ class MutationRun {
 
     void evaluateSnapshot(RunConfig config, List<InputEntry> entries, String temporary) {
         if (!evaluateBaseline(config, entries, temporary + "/baseline")) { return }
+        if (warmRequested) { prepareWarmTestCompiler(config, entries, temporary) }
         var analysis = temporary + "/analysis"
         resources.prepare(entries, analysis)
         var candidates: List<MutantResult> = listOf()
@@ -167,7 +179,8 @@ class MutationRun {
             }
         }
         } finally { resources.lock.unlock() }
-        evaluateCandidates(candidates, config, entries, temporary)
+        try { evaluateCandidates(candidates, config, entries, temporary) }
+        finally { closeWarmTestCompiler() }
         status = "complete"
         if (mutants.size == 0) { status = "no_mutants" }
         if (limitations.size > 0 || budgetExpired(start, config.budgetMs)) { status = "incomplete" }
@@ -231,7 +244,7 @@ class MutationRun {
             var preparing = System.nanoTime()
             resources.prepare(entries, variant)
             timings.prepare = System.nanoTime() - preparing
-            try { result = evaluateCandidate(mutant, config, variant, index, mutantStart, timings) }
+            try { result = evaluateCandidate(mutant, config, entries, variant, index, mutantStart, timings) }
             finally {
                 var removing = System.nanoTime()
                 resources.removeVariant(variant)
@@ -244,15 +257,16 @@ class MutationRun {
         return result
     }
 
-    CandidateEvaluation evaluateCandidate(MutantResult mutant, RunConfig config, String variant, Int index, Long mutantStart, PhaseTimings timings) {
+    CandidateEvaluation evaluateCandidate(MutantResult mutant, RunConfig config, List<InputEntry> entries, String variant, Int index, Long mutantStart, PhaseTimings timings) {
         var validating = System.nanoTime()
+        var changed = ""
         resources.acquire()
         try {
         resources.requireActive()
         var original = readRequired(variant + "/" + mutant.file)
         var location = mutant.location
         if (location.offset < 0 || location.length != mutant.original.length() || location.offset + location.length > original.length() || original.substring(location.offset, location.offset + location.length) != mutant.original) { throw "Mutation token does not match snapshot" }
-        var changed = original.substring(0, location.offset) + mutant.replacement + original.substring(location.offset + location.length)
+        changed = original.substring(0, location.offset) + mutant.replacement + original.substring(location.offset + location.length)
         if (!File(variant + "/" + mutant.file).writeText(changed)) { throw "Cannot write variant" }
         var validation = validateVariantTokens(original, changed, mutant.file, location.offset, location.length, mutant.original, mutant.replacement)
         var parseLog = logs + "/" + index + "-parse.log"
@@ -263,6 +277,13 @@ class MutationRun {
         } finally {
             resources.lock.unlock()
             timings.validate = System.nanoTime() - validating
+        }
+        if (warm != null) {
+            try {
+                var killed = attemptWarmKill(mutant, config, variant, index, mutantStart, timings)
+                if (killed != null) { return killed }
+            } catch (Exception error) { if (!resources.fallbackAllowed()) { return candidateFailure(mutant, index, "test", mutantStart, error.toString()) } }
+            restoreVariant(entries, variant, mutant.file, changed)
         }
         var check = CheckedEvidence("Pending", notStarted())
         try {
@@ -299,6 +320,104 @@ class MutationRun {
         }
     }
 
+    void restoreVariant(List<InputEntry> entries, String variant, String file, String changed) {
+        resources.removeVariant(variant)
+        resources.prepare(entries, variant)
+        resources.acquire()
+        try {
+            resources.requireActive()
+            if (!File(variant + "/" + file).writeText(changed)) { throw "Cannot write variant" }
+        } finally { resources.lock.unlock() }
+    }
+
+    void prepareWarmTestCompiler(RunConfig config, List<InputEntry> entries, String temporary) {
+        var reason = "exactly one testRoots item is required"
+        if (config.testRoots.size == 1) {
+            var expectedTests = 0
+            var executed = baseline.test.executedTests
+            if (executed != null) { expectedTests = executed }
+            var compiler = new WarmTestCompiler(maxParallelMutants, temporary, logs, relativeInput(config.testRoots.get(0)), expectedTests, resources)
+            try { reason = warmTrial(compiler, config, entries, temporary) }
+            catch (Exception error) {
+                var fatal = !resources.fallbackAllowed()
+                compiler.close()
+                if (fatal) { throw error.toString() }
+                reason = "trial failed: " + error.toString()
+            }
+            if (reason == "") { warm = compiler } else { compiler.close() }
+        }
+        if (reason == "") { println("warmTestCompiler=ready") } else { println("warmTestCompiler=disabled: " + singleLine(reason)) }
+        System.out.flush()
+    }
+
+    String warmTrial(WarmTestCompiler compiler, RunConfig config, List<InputEntry> entries, String temporary) {
+        var taken = compiler.take()
+        if (taken.size == 0) { return "no compiler slot available" }
+        var slot = taken.get(0)
+        var project = temporary + "/warm-trial"
+        var output = temporary + "/warm-trial-output"
+        resources.prepare(entries, project)
+        try {
+            var compilation = compileOrFailSlot(compiler, slot, project, output, config)
+            var reply = compilation.reply
+            if (!compilation.replied) {
+                compiler.fail(slot)
+                return "trial compiler process failed: " + compilation.failure
+            }
+            compiler.release(slot)
+            if (!reply.success) { return "trial compilation of " + reply.sources + " test sources failed: " + reply.diagnostics }
+            var run = executeCommand(compiler.testCommand(reply, output), project, logs + "/warm-trial", config.commandTimeoutMs, start, config.budgetMs, fastJvm, resources)
+            var refusal = compiler.trialRefusal(run)
+            if (refusal == "") {
+                compiler.testLimitMs = 5000 + 5 * run.durationMs
+                if (compiler.testLimitMs > config.commandTimeoutMs) { compiler.testLimitMs = config.commandTimeoutMs }
+            }
+            return refusal
+        } finally {
+            resources.removeVariant(project)
+            if (File(output).exists()) { resources.removeVariant(output) }
+        }
+    }
+
+    WarmCompilation compileOrFailSlot(WarmTestCompiler compiler, WarmCompilerSlot slot, String project, String output, RunConfig config) {
+        try { return compiler.compile(slot, project, output, config.commandTimeoutMs, start, config.budgetMs) }
+        catch (Exception error) {
+            compiler.fail(slot)
+            throw error.toString()
+        }
+    }
+
+    CandidateEvaluation? attemptWarmKill(MutantResult mutant, RunConfig config, String variant, Int index, Long mutantStart, PhaseTimings timings) {
+        var compiler = warm
+        if (compiler == null) { return null }
+        var taken = compiler.take()
+        if (taken.size == 0) { return null }
+        var slot = taken.get(0)
+        var output = resources.sandbox + "/warm-output-" + index
+        try {
+            var compilation = compileOrFailSlot(compiler, slot, variant, output, config)
+            timings.warmCompile = compilation.nanos
+            var reply = compilation.reply
+            if (!compilation.replied) {
+                compiler.fail(slot)
+                return null
+            }
+            compiler.release(slot)
+            if (!reply.success) { return null }
+            var run = executeCommand(compiler.testCommand(reply, output), variant, logs + "/" + index + "-warm", compiler.testLimitMs, start, config.budgetMs, fastJvm, resources)
+            timings.warmTest = run.runNanos
+            if (!compiler.killedBy(run)) { return null }
+            return CandidateEvaluation(index, MutantResult(mutant.id, mutant.file, mutant.operator, mutant.original, mutant.replacement, mutant.location, "Killed", "test", elapsedMs(mutantStart), compiler.killEvidence(run)), null, "")
+        } finally {
+            if (File(output).exists()) { resources.removeVariant(output) }
+        }
+    }
+
+    void closeWarmTestCompiler() {
+        var compiler = warm
+        if (compiler != null) { compiler.close() }
+    }
+
     void reserveReport() {
         var digest = MessageDigest.getInstance("SHA-256")
         digest.update(StandardCharsets.UTF_8.encode(options.project))
@@ -312,7 +431,11 @@ class MutationRun {
     }
 
     Int finish() {
-        if (!canPublish) { throw "Report destination refused: configuration is invalid or destination overlaps inputs; original preserved" }
+        if (!canPublish) {
+            var refusal = "Report destination refused: configuration is invalid or destination overlaps inputs; original preserved"
+            for (var limitation in limitations) { refusal = refusal + "; " + limitation }
+            throw refusal
+        }
         var counts = countMutants(mutants)
         var version = readRequired(System.getProperty("kofmut.root") + "/VERSION").trim()
         var report = MutationReport(1, version, System.getProperty("kofmut.kof.version"), options.runId, status, scope, baseline, counts, mutants, discardedCandidates, limitations, startedAt, elapsedMs(start))
