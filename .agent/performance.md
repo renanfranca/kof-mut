@@ -45,6 +45,22 @@ Measured on 2026-12-15, separately from the SiFuture runs: `kof test tests` on t
 - "Fast" is `-XX:TieredStopAtLevel=1`, which the trial commands use.
 - The 28 parallel copies approximate the contention of `./scripts/check`; they are not the check itself.
 
+## Warm test compiler
+
+Measured on 2026-12-25: SiFuture `be66fe7`, Kof 0.8.1, its own `kof-mut.json` (`fastJvmCommands: true`, `maxParallelMutants: 4`) without and with `"warmTestCompiler": true`, `scripts/measure-run` with `budgetMs: 0`, three alternating runs per file and configuration, `balanced` profile. Median `reportDurationMs`:
+
+| File | Mutants | Off | On | On / off |
+| --- | ---: | ---: | ---: | ---: |
+| `ControlKeys` | 70 | 157.3 s | 52.7 s | 34% |
+| `Meteor` | 26 | 61.2 s | 34.3 s | 56% |
+| `BossShot` | 16 | 37.9 s | 29.1 s | 77% |
+
+- **The runs were not clean.** `foreignCoreMax` was 1.78 to 3.88: one unrelated service used a full core throughout and swap was full. The maintainer accepted them because the question was only whether the time goes down. Each configuration varied by less than 3% between its runs.
+- **Do not compare this table with "Results so far".** With the option off, Meteor and BossShot ran slower here than the recorded `fastJvmCommands` results, on another commit and a loaded machine.
+- `states.tsv` was identical in the six runs of each file, and all nine runs with the option printed `warmTestCompiler=ready`. On `be66fe7` the sha256 of `ControlKeys` is `8294c46fa55c21a72d65806e44a081f9b8cbabc630b99d77003d0d8611637bf8`; Meteor and BossShot gave the hashes listed under "Identity check".
+- The gain grows with the share of killed mutants and with the number of mutants per run: the trial and the compiler warmup cost a fixed few seconds per run, and survivors still run the official commands after the attempt.
+- Evidence: `.agent/tmp/perf/warm-test-compiler-2026-12-25/` (ignored by Git, never pruned).
+
 ## Identity check
 
 Every A, C and F run produced the same sorted `id<TAB>status<TAB>phase` list. On SiFuture `15f8f4a`, the sha256 of `states.tsv` from `scripts/measure-run` is:
@@ -69,7 +85,8 @@ A performance change that keeps these hashes on that commit keeps every mutant's
 
 ## Next candidates
 
-- Compile once and run many mutants (mutant schemata: every mutation in one build, an environment variable selects which one is active). This would remove most of the `check` share.
+- The warm test compiler only speeds up kills. Survivors, timeouts and discards still pay for both official commands, plus the attempt. Keeping a compiler warm for those outcomes would need the official evidence to come from somewhere other than `checkCommand` and `testCommand`, which is a contract change.
+- Compile once and run many mutants (mutant schemata: every mutation in one build, an environment variable selects which one is active). This would remove most of the remaining compilation per mutant, warm or not.
 - Kof features that cut test work: stop at the first failure, per test coverage, a test name filter, JSON test output.
 
 Measure before deciding, with the method above.

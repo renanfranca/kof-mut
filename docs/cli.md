@@ -20,7 +20,7 @@ The last command illustrates paths for your own configured project. The ready to
 
 | Command or option | Contract |
 | --- | --- |
-| `--version` | Print `KofMut <VERSION>` and return 0; current source is `0.3.1` |
+| `--version` | Print `KofMut <VERSION>` and return 0; current source is `0.4.0` |
 | No arguments, `--help` or `-h` | Print usage and return 0; not an evaluation |
 | `run` | Evaluate explicit production scope using the project's configured commands |
 | `--project PATH` | Required; project root, resolved canonically from caller cwd |
@@ -109,8 +109,9 @@ Adapt paths and commands to your project. There are no implied defaults for requ
 | `budgetMs` | Required original JSON integer, `0..9223372036854775807`; zero removes the global mutation budget |
 | `maxParallelMutants` | Optional original JSON integer `1..4`; omitted or JSON `null` means `1` |
 | `fastJvmCommands` | Optional JSON boolean; omitted, JSON `null` or `false` leaves the inherited environment unchanged; `true` adds `-XX:TieredStopAtLevel=1` to `JAVA_TOOL_OPTIONS` of every project command, appended to an existing value and skipped when that value already sets `-XX:TieredStopAtLevel=` |
+| `warmTestCompiler` | Optional JSON boolean; omitted, JSON `null` or `false` runs every mutant through the configured commands; `true` lets a warm test compiler kill mutants, as described in [Warm test compiler](#warm-test-compiler) |
 
-Numbers must retain integer form before typed decoding. Decimals (including `0.0` and `1.0`), exponentials such as `1e0`, strings, booleans, overflowing integers and incompatible types are invalid. Missing/null `budgetMs`, negative budgets and missing/null/nonpositive `commandTimeoutMs` return 2 before project commands or changes to inputs. The optional null exception applies only to `maxParallelMutants` and `fastJvmCommands`; any `fastJvmCommands` value other than a JSON boolean or `null` also returns 2. Configuration and report both remain `schemaVersion: 1`.
+Numbers must retain integer form before typed decoding. Decimals (including `0.0` and `1.0`), exponentials such as `1e0`, strings, booleans, overflowing integers and incompatible types are invalid. Missing/null `budgetMs`, negative budgets and missing/null/nonpositive `commandTimeoutMs` return 2 before project commands or changes to inputs. The optional null exception applies only to `maxParallelMutants`, `fastJvmCommands` and `warmTestCompiler`; any `fastJvmCommands` or `warmTestCompiler` value other than a JSON boolean or `null` also returns 2. Configuration and report both remain `schemaVersion: 1`.
 
 Commands run as argv with sandbox cwd, inherited environment and closed stdin. KofMut does not insert a target or join arguments into a shell command. Declare every script and dependency needed inside the copy in `inputs`, including new untracked sources and imports. Commands must check and test the selected scope. The JVM is KofMut's runtime; the evaluated project uses the target selected by its own commands.
 
@@ -121,6 +122,17 @@ Exit 0 alone is insufficient evidence. Baseline check needs valid/coherent JSON,
 A test command may emit one complete Kof test invocation or concatenate several complete invocations. Each invocation can contain several named suites. Every final `N passed, M failed` summary counts suite files and must agree with the suites since the preceding final summary. Each invocation must execute at least one case; a duplicate final summary without new suites, an unfinished suite or a missing final summary is invalid. `executedTests` and `failedTests` accumulate cases across all invocations, excluding SKIP cases from execution. Two cases in one invocation plus one in another yield `executedTests: 3`, regardless of the number of file summaries.
 
 A later passing invocation does not erase an earlier failure. The command must return 0 when all executed cases pass and 1 when any case fails. Per-suite `exit code:` diagnostics are checked against that suite. Contradictory output or command exits produce a failed baseline or a mutant `TestError`, never a kill.
+
+### Warm test compiler
+
+`warmTestCompiler: true` reduces the cost of mutants that tests detect. After the official baseline passes, KofMut starts one long lived Kof compiler process per parallel slot, from the Kof selected for the invocation, and makes a trial on an intact copy: it compiles every `.kf`, `.kof` and `.ptkf` file under the test root into one test program and runs it in a short `java` process whose working directory is the project copy. stdout then shows exactly one line, `warmTestCompiler=ready` or `warmTestCompiler=disabled: <reason>`. The trial is ready only when the compilation succeeds and the program exits 0 with zero failures for the same number of tests as the official baseline. For each mutant, KofMut then compiles and runs the tests this way before `checkCommand`. It records `Killed`, phase `test`, only when that program exits 1 by itself, before its deadline, with one recognized failure summary for the baseline's test count; the evidence then says `warm test compiler`. Every other outcome, including compilation errors, passing tests, timeouts and crashes, goes through `checkCommand` and `testCommand` on a fresh copy exactly as without the option, so `Survived`, `Timeout`, `TestError` and discarded candidates never rest on this path. A disabled trial, a compiler process that fails and an unexpected error on this path fall back to the configured commands; cancellation and unconfirmed process cleanup keep their usual outcomes. The option works only on the JVM target and requires exactly one `testRoots` item; test files that declare the same type name cannot share one program and disable it. Each compiler process can use several hundred megabytes of memory, and there are up to `maxParallelMutants` of them. `timings.tsv` gains the `warmCompileMs` and `warmTestMs` columns.
+
+Two differences from the configured commands affect only `Killed`:
+
+1. `checkCommand` does not run for a mutant killed this way. A mutant that only `checkCommand` rejects, for instance a type error in a file no test imports or a custom rule in a wrapper, can be `Killed` instead of discarded.
+2. All test files run in one JVM, while `kof test` starts one per test file. A mutant that leaves state in memory can make a later test file fail and be `Killed` where separate files would let it survive.
+
+Compare the mutant states with and without the option before relying on it.
 
 ## Select scope and inputs
 

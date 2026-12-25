@@ -20,7 +20,7 @@ O último comando ilustra caminhos para seu projeto configurado. As [fixtures](.
 
 | Comando ou opção | Contrato |
 | --- | --- |
-| `--version` | Imprime `KofMut <VERSION>` e retorna 0; o fonte atual é `0.3.1` |
+| `--version` | Imprime `KofMut <VERSION>` e retorna 0; o fonte atual é `0.4.0` |
 | Sem argumentos, `--help` ou `-h` | Imprime o uso e retorna 0; não é uma avaliação |
 | `run` | Avalia escopo explícito de produção usando os comandos configurados do projeto |
 | `--project PATH` | Obrigatório; raiz do projeto, resolvida canonicamente a partir do cwd do chamador |
@@ -109,8 +109,9 @@ Adapte caminhos e comandos ao seu projeto. Não há padrões implícitos para ca
 | `budgetMs` | Inteiro JSON original obrigatório, `0..9223372036854775807`; zero remove o orçamento global de mutação |
 | `maxParallelMutants` | Inteiro JSON original opcional `1..4`; omitido ou JSON `null` significa `1` |
 | `fastJvmCommands` | Booleano JSON opcional; omitido, JSON `null` ou `false` mantém o ambiente herdado; `true` acrescenta `-XX:TieredStopAtLevel=1` a `JAVA_TOOL_OPTIONS` de cada comando do projeto, ao final de um valor existente, e não altera esse valor quando ele já define `-XX:TieredStopAtLevel=` |
+| `warmTestCompiler` | Booleano JSON opcional; omitido, JSON `null` ou `false` avalia todos os mutantes pelos comandos configurados; `true` permite que um compilador de testes aquecido detecte mutantes, como descrito em [Compilador de testes aquecido](#compilador-de-testes-aquecido) |
 
-Os números devem conservar forma inteira antes da decodificação tipada. Decimais (incluindo `0.0` e `1.0`), exponenciais como `1e0`, strings, booleanos, inteiros com overflow e tipos incompatíveis são inválidos. `budgetMs` ausente/null, orçamentos negativos e `commandTimeoutMs` ausente/null/não positivo retornam 2 antes de comandos do projeto ou alterações nos inputs. A exceção opcional de null vale apenas para `maxParallelMutants` e `fastJvmCommands`; qualquer valor de `fastJvmCommands` diferente de um booleano JSON ou `null` também retorna 2. Configuração e relatório permanecem `schemaVersion: 1`.
+Os números devem conservar forma inteira antes da decodificação tipada. Decimais (incluindo `0.0` e `1.0`), exponenciais como `1e0`, strings, booleanos, inteiros com overflow e tipos incompatíveis são inválidos. `budgetMs` ausente/null, orçamentos negativos e `commandTimeoutMs` ausente/null/não positivo retornam 2 antes de comandos do projeto ou alterações nos inputs. A exceção opcional de null vale apenas para `maxParallelMutants`, `fastJvmCommands` e `warmTestCompiler`; qualquer valor de `fastJvmCommands` ou `warmTestCompiler` diferente de um booleano JSON ou `null` também retorna 2. Configuração e relatório permanecem `schemaVersion: 1`.
 
 Os comandos executam como argv com cwd na sandbox, ambiente herdado e stdin fechado. O KofMut não insere destino nem reúne argumentos num comando de shell. Declare em `inputs` cada script e dependência necessários na cópia, incluindo fontes e imports novos ainda não rastreados. Os comandos devem fazer check e testar o escopo selecionado. A JVM é o runtime do KofMut; o projeto avaliado usa o destino escolhido por seus próprios comandos.
 
@@ -121,6 +122,17 @@ Exit 0 sozinho é evidência insuficiente. O check da baseline exige JSON válid
 Um comando de testes pode emitir uma execução Kof completa ou concatenar várias execuções completas. Cada execução pode conter várias suítes nomeadas. Cada resumo final `N passed, M failed` conta arquivos de suíte e deve concordar com as suítes desde o resumo final anterior. Cada execução deve executar pelo menos um caso; resumo final duplicado sem novas suítes, suíte interrompida ou resumo final ausente é inválido. `executedTests` e `failedTests` acumulam casos de todas as execuções, sem contar SKIP como executado. Dois casos em uma execução mais um em outra resultam em `executedTests: 3`, independentemente da quantidade de resumos de arquivos.
 
 Uma execução posterior aprovada não apaga uma falha anterior. O comando deve retornar 0 quando todos os casos executados passam e 1 quando algum caso falha. Diagnósticos `exit code:` de cada suíte são conferidos contra essa suíte. Saída ou retorno contraditório produz baseline reprovada ou `TestError` no mutante, nunca detecção.
+
+### Compilador de testes aquecido
+
+`warmTestCompiler: true` reduz o custo dos mutantes que os testes detectam. Depois que a baseline oficial passa, o KofMut inicia um processo duradouro do compilador Kof por vaga paralela, a partir do Kof selecionado para a invocação, e faz um ensaio numa cópia intacta: compila todos os arquivos `.kf`, `.kof` e `.ptkf` sob a raiz de testes num único programa de testes e o executa num processo `java` curto cujo diretório de trabalho é a cópia do projeto. O stdout então mostra exatamente uma linha, `warmTestCompiler=ready` ou `warmTestCompiler=disabled: <reason>`. O ensaio só fica pronto quando a compilação passa e o programa termina com 0, sem falhas, para a mesma quantidade de testes da baseline oficial. Para cada mutante, o KofMut então compila e executa os testes desse modo antes de `checkCommand`. Ele registra `Killed`, fase `test`, somente quando esse programa termina com 1 por conta própria, antes do prazo, com um único resumo reconhecido de falhas para a quantidade de testes da baseline; a evidência então diz `warm test compiler`. Qualquer outro resultado, incluindo erros de compilação, testes aprovados, timeouts e falhas abruptas, passa por `checkCommand` e `testCommand` numa cópia nova exatamente como sem a opção, então `Survived`, `Timeout`, `TestError` e candidatos descartados nunca dependem desse caminho. Um ensaio desativado, um processo do compilador que falha e um erro inesperado nesse caminho recorrem aos comandos configurados; cancelamento e limpeza de processos não confirmada mantêm seus resultados habituais. A opção funciona apenas no destino JVM e exige exatamente um item em `testRoots`; arquivos de teste que declaram o mesmo nome de tipo não podem compartilhar um programa e a desativam. Cada processo do compilador pode usar várias centenas de megabytes de memória, e há até `maxParallelMutants` deles. O `timings.tsv` ganha as colunas `warmCompileMs` e `warmTestMs`.
+
+Duas diferenças em relação aos comandos configurados afetam apenas `Killed`:
+
+1. `checkCommand` não executa para um mutante detectado desse modo. Um mutante que só `checkCommand` rejeita, por exemplo um erro de tipo num arquivo que nenhum teste importa ou uma regra própria num wrapper, pode ficar `Killed` em vez de descartado.
+2. Todos os arquivos de teste executam numa única JVM, enquanto `kof test` inicia uma por arquivo de teste. Um mutante que deixa estado em memória pode fazer um arquivo de teste posterior falhar e ficar `Killed` onde arquivos separados o deixariam sobreviver.
+
+Compare os estados dos mutantes com e sem a opção antes de depender dela.
 
 ## Selecionar escopo e inputs
 

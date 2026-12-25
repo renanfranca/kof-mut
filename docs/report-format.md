@@ -39,7 +39,7 @@ This schematic `detected` report shows every field. Durations, timestamp and abs
 ```json
 {
   "schemaVersion": 1,
-  "toolVersion": "0.3.1",
+  "toolVersion": "0.4.0",
   "kofVersion": "0.6.4",
   "runId": "d7df680d-2304-43a3-9741-4b0ebd61686e",
   "status": "complete",
@@ -101,7 +101,7 @@ All fields below are required and nonnull. JSON objects are not ordered. Arrays 
 | Field | JSON type | Meaning |
 | --- | --- | --- |
 | `schemaVersion` | integer | `1` |
-| `toolVersion` | string | KofMut VERSION, currently `0.3.1` |
+| `toolVersion` | string | KofMut VERSION, currently `0.4.0` |
 | `kofVersion` | string | Frontend version actually selected and verified for this evaluation |
 | `runId` | string | Requested or generated UUID |
 | `status` | string | Overall state from the status table below |
@@ -160,7 +160,7 @@ Within each array, results follow original selection order even when processes f
 
 | `status` | Meaning |
 | --- | --- |
-| `Killed` | Approved check and completed tests with recognized failure evidence |
+| `Killed` | Approved check and completed tests with recognized failure evidence; with `warmTestCompiler: true`, also tests compiled by the [warm test compiler](cli.md#warm-test-compiler) with recognized failure evidence and no check |
 | `Survived` | Approved check and completed tests without failures |
 | `CompileError` | Historical compatibility value; new coherent compiler rejections go to `discardedCandidates` |
 | `Timeout` | Check or test was interrupted at its deadline, with phase/cleanup evidence |

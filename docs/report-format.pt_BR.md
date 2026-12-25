@@ -39,7 +39,7 @@ Este relatório esquemático de `detected` mostra todos os campos. Durações, t
 ```json
 {
   "schemaVersion": 1,
-  "toolVersion": "0.3.1",
+  "toolVersion": "0.4.0",
   "kofVersion": "0.6.4",
   "runId": "d7df680d-2304-43a3-9741-4b0ebd61686e",
   "status": "complete",
@@ -101,7 +101,7 @@ Todos os campos abaixo são obrigatórios e não nulos. Objetos JSON não são o
 | Campo | Tipo JSON | Significado |
 | --- | --- | --- |
 | `schemaVersion` | inteiro | `1` |
-| `toolVersion` | string | VERSION do KofMut, atualmente `0.3.1` |
+| `toolVersion` | string | VERSION do KofMut, atualmente `0.4.0` |
 | `kofVersion` | string | Versão do frontend efetivamente selecionado e verificado nesta avaliação |
 | `runId` | string | UUID solicitado ou gerado |
 | `status` | string | Estado geral da tabela de estados abaixo |
@@ -160,7 +160,7 @@ Dentro de cada array, os resultados seguem a ordem original de seleção mesmo q
 
 | `status` | Significado |
 | --- | --- |
-| `Killed` | Check aprovado e testes concluídos com evidência reconhecida de falha |
+| `Killed` | Check aprovado e testes concluídos com evidência reconhecida de falha; com `warmTestCompiler: true`, também testes compilados pelo [compilador de testes aquecido](cli.pt_BR.md#compilador-de-testes-aquecido) com evidência reconhecida de falha e sem check |
 | `Survived` | Check aprovado e testes concluídos sem falhas |
 | `CompileError` | Valor histórico de compatibilidade; novas rejeições coerentes do compilador vão para `discardedCandidates` |
 | `Timeout` | Check ou teste interrompido em seu prazo, com evidência da fase/limpeza |
