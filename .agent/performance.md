@@ -61,6 +61,13 @@ Measured on 2026-12-25: SiFuture `be66fe7`, Kof 0.8.1, its own `kof-mut.json` (`
 - The gain grows with the share of killed mutants and with the number of mutants per run: the trial and the compiler warmup cost a fixed few seconds per run, and survivors still run the official commands after the attempt.
 - Evidence: `.agent/tmp/perf/warm-test-compiler-2026-12-25/` (ignored by Git, never pruned).
 
+Memory and heap limit, measured on 2026-12-26 on a disposable clone of SiFuture `45a6459` (`fastJvmCommands: true`, `maxParallelMutants: 4`, `commandTimeoutMs: 30000`, `budgetMs: 0`, `balanced` profile), with `scripts/measure-run` and 1 s `/proc/<pid>/smaps_rollup` polling of `kofmut.TestCompilerEntry` on `ControlKeys` (70 mutants) and `ControlKeys + Meteor + BossShot` (112 mutants):
+
+- Without `-Xmx`: no leak (plateaus on 112 mutants), `4.5–5.75 GiB` peak summed PSS (`4.6–5.9 GiB` RSS, max single process `1.55 GiB` PSS, ~99% `Pss_Anon`), `ControlKeys` `36.0–36.5 s` (vs `108.8 s` off).
+- `-Xmx768m`: peak summed PSS `2.5–3.0 GiB` (transient single-process peak `1.13 GiB`, ~`2.3 GiB` steady state after GC), `ControlKeys` `37.1 s` (`+3%` on the clean run, `foreignCoreMax` `1.38`), zero OOMs or slot restarts and identical `states.tsv` across 70 and 112 mutants.
+- `-Xmx1024m` peaked at `3.30 GiB` PSS; `-Xmx512m` (`2.39 GiB`) and `-Xmx384m` (`2.42 GiB`) hit diminishing returns from non-heap JVM memory while leaving less headroom for larger projects.
+- Gap: runs after the first `-Xmx768m` run had `foreignCoreMax` `2.45–6.22`, so their timings are not clean; memory, stability and `states.tsv` identity remain valid. Evidence: `.agent/tmp/perf/warm-test-compiler-memory-2026-12-26/`.
+
 ## Identity check
 
 Every A, C and F run produced the same sorted `id<TAB>status<TAB>phase` list. On SiFuture `15f8f4a`, the sha256 of `states.tsv` from `scripts/measure-run` is:

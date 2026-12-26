@@ -2822,3 +2822,67 @@ test "budget expiry, INT and TERM while the warm test compiler compiles keep the
         }
     } finally { assert(Directory(root).delete()) }
 }
+
+String captureCompilerCommandLine(String marker, Process child) {
+    var waited = System.nanoTime()
+    while (child.isAlive() && (System.nanoTime() - waited) / 1000000 < 120000) {
+        for (var pid in markedProcesses(marker)) {
+            var line = process.run("ps", "-o", "args=", "-p", pid).stdout.trim()
+            if (line.contains("kofmut.TestCompilerEntry")) { return line }
+        }
+        Thread.sleep(20 as Long)
+    }
+    return ""
+}
+
+test "warm test compiler caps its heap at 768m unless JAVA_TOOL_OPTIONS already sets a heap limit", "warm-compiler", "check-run-b" {
+    var root = runProjectCopy()
+    mixedOutcomeProject(root, 1)
+    warmTestCompiler(root, "true")
+    try {
+        for (var scenario in listOf("default", "override")) {
+            var marker = "KOF_MUT_WARM_MARK=" + UUID.randomUUID().toString()
+            var runId = UUID.randomUUID().toString()
+            var log = root + "/heap-" + scenario
+            assert(Directory(log).createDirectories())
+            var arguments: List<String> = listOf("env")
+            if (scenario == "default") {
+                arguments.add("-u")
+                arguments.add("JAVA_TOOL_OPTIONS")
+            } else {
+                arguments.add("JAVA_TOOL_OPTIONS=-Xmx512m")
+            }
+            arguments.add(marker)
+            arguments.add("./bin/kof-mut")
+            arguments.add("run")
+            arguments.add("--project")
+            arguments.add(root)
+            arguments.add("--files")
+            arguments.add(root + "/scope.json")
+            arguments.add("--report-dir")
+            arguments.add(root + "/reports-" + scenario)
+            arguments.add("--run-id")
+            arguments.add(runId)
+            var argv = new String[arguments.size]
+            for (var i = 0; i < arguments.size; i++) { argv[i] = arguments.get(i) }
+            var builder = new java.lang.ProcessBuilder(argv)
+            builder.redirectOutput(new java.io.File(log + "/stdout"))
+            builder.redirectError(new java.io.File(log + "/stderr"))
+            var child = builder.start()
+            child.getOutputStream().close()
+            var commandLine = captureCompilerCommandLine(marker, child)
+            assert(child.waitFor(300000 as Long, TimeUnit.MILLISECONDS))
+            var stdout = reportText(log + "/stdout")
+            var stderr = reportText(log + "/stderr")
+            runAssertEvidence(stdout.contains("warmTestCompiler=ready"), scenario + ": " + stdout + stderr)
+            runAssertEvidence(commandLine != "", scenario + ": TestCompilerEntry command line not captured; " + stdout + stderr)
+            if (scenario == "default") {
+                runAssertEvidence(commandLine.contains(" -Xmx768m "), scenario + ": " + commandLine)
+            } else {
+                runAssertEvidence(!commandLine.contains("-Xmx768m"), scenario + ": " + commandLine)
+            }
+            var left = markedProcesses(marker)
+            runAssertEvidence(left.size == 0, scenario + ": " + processDescription(left))
+        }
+    } finally { assert(Directory(root).delete()) }
+}
