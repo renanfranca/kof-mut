@@ -15,6 +15,30 @@ record WarmTestSummary(Int summaries, Int failed, Int total, Int failureLines)
 
 Int consecutiveFailuresThatRetireASlot() { return 2 }
 
+String warmCompilerHeapOption() { return "-Xmx768m" }
+
+Bool inheritedJavaToolOptionsSetHeapLimit(Object? inherited) {
+    if (inherited == null) { return false }
+    var normalized = inherited.toString().replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    for (var token in normalized.split(" ")) {
+        if ((token.startsWith("-Xmx") && token.length() > 4) || token.startsWith("-XX:MaxHeapSize=") || token.startsWith("-XX:MaxRAMPercentage=")) {
+            return true
+        }
+    }
+    return false
+}
+
+String[] warmCompilerLaunchCommand(Object? inheritedJavaToolOptions) {
+    var arguments: List<String> = listOf("setsid", System.getProperty("java.home") + "/bin/java")
+    if (!inheritedJavaToolOptionsSetHeapLimit(inheritedJavaToolOptions)) { arguments.add(warmCompilerHeapOption()) }
+    arguments.add("-cp")
+    arguments.add(System.getProperty("java.class.path"))
+    arguments.add("kofmut.TestCompilerEntry")
+    var argv = new String[arguments.size]
+    for (var i = 0; i < arguments.size; i++) { argv[i] = arguments.get(i) }
+    return argv
+}
+
 class WarmCompilerSlot {
     Int number
     List<Process> process = listOf()
@@ -117,13 +141,7 @@ class WarmTestCompiler {
     Bool launch(WarmCompilerSlot slot, Long timeoutMs, Long start, Long budgetMs) {
         slot.generation++
         var log = logs + "/warm-compiler-" + slot.number + "-" + slot.generation
-        var argv = new String[5]
-        argv[0] = "setsid"
-        argv[1] = System.getProperty("java.home") + "/bin/java"
-        argv[2] = "-cp"
-        argv[3] = System.getProperty("java.class.path")
-        argv[4] = "kofmut.TestCompilerEntry"
-        var builder = new ProcessBuilder(argv)
+        var builder = new ProcessBuilder(warmCompilerLaunchCommand(System.getenv("JAVA_TOOL_OPTIONS")))
         builder.directory(new java.io.File(sandbox))
         builder.redirectOutput(new java.io.File(log + ".stdout"))
         builder.redirectError(new java.io.File(log + ".stderr"))
