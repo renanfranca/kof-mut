@@ -81,6 +81,19 @@ Measured on 2026-12-26 on disposable clones of SiFuture `02be4037` (`fastJvmComm
 - On `sifuture/game/` (618 mutants, `schemataCompileMs` 3232 ms, `schemataPass0Ms` 329 ms), 615/618 were killed directly by `mutant schemata` (including `BossSpecial.kf:516:||`); the 3 fallbacks were `Rules.kf` static field initializers (`368`, `662`, `729`). Peak summed PSS was `632.2 MiB` for the compiler (exits before workers start) and `2027.9 MiB` for the worker pool.
 - Gap: `foreignCoreMax` stayed above `1.0` (`1.69–3.88`), so timings are indicative rather than clean; parity, kill counts and PSS bounds remain valid.
 
+Measured on 2026-12-27 (KofMut `0.5.1` with grouping-paren fixes, per-file isolation and on-demand unmutated prefix verification) on a disposable clone of SiFuture `2f98fad0` (`fastJvmCommands: true`, `maxParallelMutants: 4`, `budgetMs: 0`, `balanced` profile, Kof `0.8.1`), with `scripts/measure-run`. Evidence: `.agent/tmp/perf/mutant-schemata-0.5.1-2026-12-27/` (source repo unchanged).
+
+| Scope | Mutants | Off | `mutantSchemata: true` | Status | `foreignCoreMax` |
+| --- | ---: | ---: | ---: | --- | ---: |
+| `WorldScene.kf` | 33 (all Killed) | 80.2 s | 9.7 s | `mutantSchemata=ready` | 1.50 to 1.52 |
+| `ControlKeys.kf` | 70 (all Killed) | not re-run | 10.5 s | `mutantSchemata=ready` | 1.89 |
+| `sifuture/game/` + `WorldScene.kf` (29 files) | 651 (all Killed) | not re-run | 37.0 s | `mutantSchemata=ready` | 2.51 |
+
+- `WorldScene.kf` matched `states.tsv` sha256 `887237102c442e0c6848dd7254614b011432d9d16aeef0d0526d1d63f2c9547a` (`33/33` killed by `mutant schemata`, `schemataCompileMs` 3231 ms, `schemataPass0Ms` 232 ms).
+- `ControlKeys.kf` matched `8294c46fa55c21a72d65806e44a081f9b8cbabc630b99d77003d0d8611637bf8` (`70/70` killed by `mutant schemata`, `schemataCompileMs` 3187 ms, `schemataPass0Ms` 221 ms).
+- `sifuture/game/` + `WorldScene.kf` killed `648/651` directly by `mutant schemata` (`schemataCompileMs` 5405 ms, `schemataPass0Ms` 382 ms); the only 3 fallbacks were `Rules.kf` static initializers (`368`, `662`, `729`).
+- Gap: `foreignCoreMax` was `1.50–2.51` (above `1.0`), so wall times are indicative while parity, kill breakdown and `mutantSchemata=ready` remain valid.
+
 ## Identity check
 
 Every A, C and F run produced the same sorted `id<TAB>status<TAB>phase` list. On SiFuture `15f8f4a`, the sha256 of `states.tsv` from `scripts/measure-run` is:
