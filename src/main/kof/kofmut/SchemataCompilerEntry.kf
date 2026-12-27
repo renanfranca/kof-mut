@@ -13,7 +13,7 @@ import dev.kof.compiler.Target
 
 record SchemataActiveSite(Int switchId, String id, String file, Int line, Int column, Int offset, Int length, String original, String replacement)
 record SchemataCompileRequest(String project, String testRoot, String switchRoot, String output, String response, List<String> scopeFiles)
-record SchemataCompileReply(Bool success, String mainClass, String diagnostics, List<SchemataActiveSite> sites, List<String> excludedIds, List<String> testNames, List<String> jvmFlags, Int maxSwitchId)
+record SchemataCompileReply(Bool success, String mainClass, String diagnostics, List<SchemataActiveSite> sites, List<String> excludedIds, List<String> excludedFiles, List<String> testNames, List<String> jvmFlags, Int maxSwitchId)
 
 Path schemataPath(String path) { return new java.io.File(path).toPath() }
 
@@ -76,24 +76,32 @@ List<String> orderedDiscoveredTestNames(CompilerDriver driver) {
     return names
 }
 
-List<String> rewriteSchemataProject(SchemataCompileRequest request, List<String> excludedIds, Map<String, String> originals, Map<String, String> rewrittenTexts, List<SchemataActiveSite> allSites) {
+List<String> rewriteSchemataProject(SchemataCompileRequest request, List<String> excludedIds, List<String> excludedFiles, Map<String, String> originals, Map<String, String> rewrittenTexts, List<SchemataActiveSite> allSites) {
     var nextId = 1
     var errors: List<String> = listOf()
     for (var relPath in request.scopeFiles) {
         var original = originals.getOrDefault(relPath, "")
-        var result = rewriteSchemataSource(original, relPath, nextId, excludedIds)
-        if (result.errors.size > 0) {
-            for (var error in result.errors) { errors.add(relPath + ": " + error) }
-            return errors
-        }
-        nextId = result.nextId
-        rewrittenTexts.put(relPath, result.rewritten)
-        if (!File(request.project + "/" + relPath).writeText(result.rewritten)) {
-            errors.add("Cannot write rewritten source: " + relPath)
-            return errors
-        }
-        for (var site in result.sites) {
-            allSites.add(SchemataActiveSite(site.switchId, site.id, site.file, site.line, site.column, site.offset, site.length, site.original, site.replacement))
+        if (excludedFiles.contains(relPath)) {
+            rewrittenTexts.put(relPath, original)
+            if (!File(request.project + "/" + relPath).writeText(original)) {
+                errors.add("Cannot restore original source: " + relPath)
+                return errors
+            }
+        } else {
+            var result = rewriteSchemataSource(original, relPath, nextId, excludedIds)
+            if (result.errors.size > 0) {
+                for (var error in result.errors) { errors.add(relPath + ": " + error) }
+                return errors
+            }
+            nextId = result.nextId
+            rewrittenTexts.put(relPath, result.rewritten)
+            if (!File(request.project + "/" + relPath).writeText(result.rewritten)) {
+                errors.add("Cannot write rewritten source: " + relPath)
+                return errors
+            }
+            for (var site in result.sites) {
+                allSites.add(SchemataActiveSite(site.switchId, site.id, site.file, site.line, site.column, site.offset, site.length, site.original, site.replacement))
+            }
         }
     }
     var switchDir = new java.io.File(request.switchRoot + "/kofmut_schemata")
@@ -114,23 +122,25 @@ SchemataCompileReply compileSchemataRequest(SchemataCompileRequest request) {
         originals.put(relPath, readRequired(request.project + "/" + relPath))
     }
     var excludedIds: List<String> = listOf()
+    var excludedFiles: List<String> = listOf()
     var lastDiagnostics = ""
     var iteration = 0
-    while (iteration < 32) {
+    var maxIterations = 32 + request.scopeFiles.size
+    while (iteration < maxIterations) {
         iteration++
         var rewrittenTexts: Map<String, String> = mapOf()
         var activeSites: List<SchemataActiveSite> = listOf()
-        var rewriteErrors = rewriteSchemataProject(request, excludedIds, originals, rewrittenTexts, activeSites)
+        var rewriteErrors = rewriteSchemataProject(request, excludedIds, excludedFiles, originals, rewrittenTexts, activeSites)
         if (rewriteErrors.size > 0) {
             var message = ""
             for (var err in rewriteErrors) {
                 if (message != "") { message = message + "; " }
                 message = message + err
             }
-            return SchemataCompileReply(false, "", message, listOf(), excludedIds, listOf(), listOf(), 0)
+            return SchemataCompileReply(false, "", message, listOf(), excludedIds, excludedFiles, listOf(), listOf(), 0)
         }
         if (activeSites.size == 0) {
-            return SchemataCompileReply(false, "", "no active schemata sites remain after exclusions: " + lastDiagnostics, listOf(), excludedIds, listOf(), listOf(), 0)
+            return SchemataCompileReply(false, "", "no active schemata sites remain after exclusions: " + lastDiagnostics, listOf(), excludedIds, excludedFiles, listOf(), listOf(), 0)
         }
         var maxSwitchId = 0
         var siteBySwitchId: Map<Int, SchemataActiveSite> = mapOf()
@@ -140,7 +150,7 @@ SchemataCompileReply compileSchemataRequest(SchemataCompileRequest request) {
         }
         removeSchemataDirectory(request.output)
         if (!new java.io.File(request.output).mkdirs()) {
-            return SchemataCompileReply(false, "", "cannot create schemata output directory", listOf(), excludedIds, listOf(), listOf(), maxSwitchId)
+            return SchemataCompileReply(false, "", "cannot create schemata output directory", listOf(), excludedIds, excludedFiles, listOf(), listOf(), maxSwitchId)
         }
         var project = schemataPath(request.project)
         var config = KofProjectConfig.load(project)
@@ -157,12 +167,13 @@ SchemataCompileReply compileSchemataRequest(SchemataCompileRequest request) {
         if (result.success()) {
             var mainClass = warmMainClass(request.output)
             if (mainClass == "") {
-                return SchemataCompileReply(false, "", "schemata build produced no main class", activeSites, excludedIds, listOf(), listOf(), maxSwitchId)
+                return SchemataCompileReply(false, "", "schemata build produced no main class", activeSites, excludedIds, excludedFiles, listOf(), listOf(), maxSwitchId)
             }
-            return SchemataCompileReply(true, mainClass, "", activeSites, excludedIds, orderedDiscoveredTestNames(driver), capturedTestJvmFlags(), maxSwitchId)
+            return SchemataCompileReply(true, mainClass, "", activeSites, excludedIds, excludedFiles, orderedDiscoveredTestNames(driver), capturedTestJvmFlags(), maxSwitchId)
         }
         var diagText = ""
         var newlyExcluded = 0
+        var errorFiles: List<String> = listOf()
         var reported = result.diagnostics().getDiagnostics().iterator()
         while (reported.hasNext()) {
             var diag = reported.next() as Diagnostic
@@ -170,6 +181,9 @@ SchemataCompileReply compileSchemataRequest(SchemataCompileRequest request) {
             if (diag.severity().toString() == "ERROR") {
                 var matchedFile = matchScopeFile(diag.file(), request.scopeFiles)
                 if (matchedFile != "") {
+                    if (!excludedFiles.contains(matchedFile) && !errorFiles.contains(matchedFile)) {
+                        errorFiles.add(matchedFile)
+                    }
                     var rewritten = rewrittenTexts.getOrDefault(matchedFile, "")
                     for (var switchId in switchIdsAtLine(rewritten, diag.line())) {
                         var site = siteBySwitchId.get(switchId)
@@ -183,15 +197,22 @@ SchemataCompileReply compileSchemataRequest(SchemataCompileRequest request) {
         }
         lastDiagnostics = diagText
         if (newlyExcluded == 0) {
-            return SchemataCompileReply(false, "", diagText, activeSites, excludedIds, listOf(), listOf(), maxSwitchId)
+            if (errorFiles.size > 0) {
+                for (var failedFile in errorFiles) {
+                    excludedFiles.add(failedFile)
+                    System.err.println("kof-mut schemata: excluding file " + failedFile + " after compilation errors")
+                }
+            } else {
+                return SchemataCompileReply(false, "", diagText, activeSites, excludedIds, excludedFiles, listOf(), listOf(), maxSwitchId)
+            }
         }
     }
-    return SchemataCompileReply(false, "", "exceeded schemata site exclusion limit: " + lastDiagnostics, listOf(), excludedIds, listOf(), listOf(), 0)
+    return SchemataCompileReply(false, "", "exceeded schemata site exclusion limit: " + lastDiagnostics, listOf(), excludedIds, excludedFiles, listOf(), listOf(), 0)
 }
 
 SchemataCompileReply answerSchemataCompile(SchemataCompileRequest request) {
     try { return compileSchemataRequest(request) }
-    catch (Exception error) { return SchemataCompileReply(false, "", "schemata compiler exception: " + error.toString(), listOf(), listOf(), listOf(), listOf(), 0) }
+    catch (Exception error) { return SchemataCompileReply(false, "", "schemata compiler exception: " + error.toString(), listOf(), listOf(), listOf(), listOf(), listOf(), 0) }
 }
 
 class SchemataCompilerEntry {

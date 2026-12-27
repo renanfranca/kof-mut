@@ -19,6 +19,37 @@ import java.util.concurrent.locks.ReentrantLock
 
 record SchemataKillResult(Bool killed, String evidence, Long nanos)
 
+List<Int> parseSchemataSpecIndices(String spec) {
+    var indices: List<Int> = listOf()
+    if (spec == "" || spec == "NONE") { return indices }
+    for (var raw in spec.split(",")) {
+        var trimmed = raw.trim()
+        if (trimmed != "") { indices.add(trimmed.toInt()) }
+    }
+    return indices
+}
+
+String joinSchemataIndices(List<Int> indices, Int count) {
+    var joined = ""
+    var i = 0
+    while (i < count && i < indices.size) {
+        if (i > 0) { joined = joined + "," }
+        joined = joined + indices.get(i)
+        i++
+    }
+    return joined
+}
+
+Bool isContiguousZeroPrefix(List<Int> indices, Int count) {
+    if (count <= 0 || count > indices.size) { return false }
+    var i = 0
+    while (i < count) {
+        if (indices.get(i) != i) { return false }
+        i++
+    }
+    return true
+}
+
 String schemataWorkerHeapOption() { return "-Xmx512m" }
 
 String[] schemataCompilerLaunchCommand(Object? inheritedJavaToolOptions, String requestPath) {
@@ -106,6 +137,8 @@ class SchemataRunner {
     List<String> testNames
     Map<String, SchemataActiveSite> siteByMutantId = mapOf()
     Map<Int, String> coverageBySwitchId = mapOf()
+    Map<String, Bool> safePrefixes = mapOf()
+    Map<String, Bool> unsafePrefixes = mapOf()
     Long mutantLimitMs = 5000
     Long compileNanos = 0
     Long pass0Nanos = 0
@@ -233,11 +266,58 @@ class SchemataRunner {
         return "@@TIMEOUT@@"
     }
 
+    Bool prefixKnownSafe(List<Int> indices, Int count) {
+        if (isContiguousZeroPrefix(indices, count)) { return true }
+        var key = joinSchemataIndices(indices, count)
+        lock.lock()
+        try { return safePrefixes.containsKey(key) } finally { lock.unlock() }
+    }
+
+    Bool anyPrefixKnownUnsafe(List<Int> indices, Int count) {
+        lock.lock()
+        try {
+            var i = 1
+            while (i <= count && i <= indices.size) {
+                if (unsafePrefixes.containsKey(joinSchemataIndices(indices, i))) { return true }
+                i++
+            }
+            return false
+        } finally { lock.unlock() }
+    }
+
+    void markPrefixesSafeUpTo(List<Int> indices, Int count) {
+        lock.lock()
+        try {
+            var i = 1
+            while (i <= count && i <= indices.size) {
+                safePrefixes.put(joinSchemataIndices(indices, i), true)
+                i++
+            }
+        } finally { lock.unlock() }
+    }
+
+    void markPrefixUnsafeAt(List<Int> indices, Int failingCount) {
+        lock.lock()
+        try {
+            var i = 1
+            while (i < failingCount && i <= indices.size) {
+                safePrefixes.put(joinSchemataIndices(indices, i), true)
+                i++
+            }
+            if (failingCount >= 1 && failingCount <= indices.size) {
+                unsafePrefixes.put(joinSchemataIndices(indices, failingCount), true)
+            }
+        } finally { lock.unlock() }
+    }
+
     SchemataKillResult? attemptKill(MutantResult mutant, Long start, Long budgetMs) {
         var site = siteByMutantId.get(mutant.id)
         if (site == null) { return null }
         var spec = coverageBySwitchId.getOrDefault(site.switchId, "")
         if (spec == "") { return null }
+        var specIndices = parseSchemataSpecIndices(spec)
+        if (specIndices.size == 0) { return null }
+        if (anyPrefixKnownUnsafe(specIndices, 1)) { return null }
         var began = System.nanoTime()
         var slot = takeSlot(start, budgetMs)
         if (slot == null) { return null }
@@ -268,6 +348,39 @@ class SchemataRunner {
             if (parts.length >= 6 && parts[1] == "KILLED") {
                 var ran = parts[3].toInt()
                 var failingIndex = parts[4].toInt()
+                if (ran <= 0 || ran > specIndices.size) {
+                    releaseHealthy(slot)
+                    return null
+                }
+                if (anyPrefixKnownUnsafe(specIndices, ran)) {
+                    releaseHealthy(slot)
+                    return null
+                }
+                if (!prefixKnownSafe(specIndices, ran)) {
+                    var prefixSpec = joinSchemataIndices(specIndices, ran)
+                    var checkReply = sendAndWait(slot, "RUN 0 " + prefixSpec, mutantLimitMs, start, budgetMs)
+                    if (checkReply == "@@TIMEOUT@@") {
+                        releaseAfterTimeout(slot)
+                        return null
+                    }
+                    if (checkReply == "@@EOF@@" || !checkReply.startsWith("@@KM@@ ")) {
+                        releaseAfterCrash(slot)
+                        return null
+                    }
+                    var checkParts = checkReply.split(" ")
+                    if (checkParts.length >= 2 && checkParts[1] == "SURVIVED") {
+                        markPrefixesSafeUpTo(specIndices, ran)
+                    } else if (checkParts.length >= 4 && checkParts[1] == "KILLED") {
+                        var unmutatedRan = checkParts[3].toInt()
+                        if (unmutatedRan <= 0 || unmutatedRan > ran) { unmutatedRan = ran }
+                        markPrefixUnsafeAt(specIndices, unmutatedRan)
+                        releaseHealthy(slot)
+                        return null
+                    } else {
+                        releaseAfterCrash(slot)
+                        return null
+                    }
+                }
                 var testName = "test_" + failingIndex
                 if (failingIndex >= 0 && failingIndex < testNames.size) { testName = testNames.get(failingIndex) }
                 var evidence = "1 failed (after " + ran + " of " + expectedTests + " tests; test: " + testName + "); mutant schemata; log: " + workerLog
@@ -297,7 +410,7 @@ class SchemataRunner {
     }
 }
 
-record SchemataPrepared(SchemataRunner? runner, String reason, Long compileNanos, Long pass0Nanos)
+record SchemataPrepared(SchemataRunner? runner, String reason, Long compileNanos, Long pass0Nanos, List<String> excludedFiles)
 
 Map<Int, String> loadSchemataCoverage(String covFile) {
     var coverage: Map<Int, String> = mapOf()
@@ -315,8 +428,8 @@ Map<Int, String> loadSchemataCoverage(String covFile) {
 }
 
 SchemataPrepared prepareSchemataRunner(RunConfig config, List<InputEntry> entries, List<String> scope, List<MutantResult> candidates, Int expectedTests, Int maxParallel, String temporary, String logs, Long start, RunResources resources) {
-    if (config.testRoots.size != 1) { return SchemataPrepared(null, "exactly one testRoots item is required", 0, 0) }
-    if (candidates.size == 0) { return SchemataPrepared(null, "no candidates to evaluate", 0, 0) }
+    if (config.testRoots.size != 1) { return SchemataPrepared(null, "exactly one testRoots item is required", 0, 0, listOf()) }
+    if (candidates.size == 0) { return SchemataPrepared(null, "no candidates to evaluate", 0, 0, listOf()) }
     var buildProject = temporary + "/schemata-build"
     var switchRoot = temporary + "/schemata-switch"
     var outputDir = temporary + "/schemata-output"
@@ -331,10 +444,10 @@ SchemataPrepared prepareSchemataRunner(RunConfig config, List<InputEntry> entrie
         var testRoot = buildProject + "/" + relativeInput(config.testRoots.get(0))
         var hook = findLifecycleHook(testRoot)
         if (hook != "") {
-            return SchemataPrepared(null, "lifecycle hook detected (" + hook + ")", 0, 0)
+            return SchemataPrepared(null, "lifecycle hook detected (" + hook + ")", 0, 0, listOf())
         }
         if (!File(requestPath).writeText(json.encode(SchemataCompileRequest(buildProject, testRoot, switchRoot, outputDir, responsePath, scope)))) {
-            return SchemataPrepared(null, "cannot write compile request", 0, 0)
+            return SchemataPrepared(null, "cannot write compile request", 0, 0, listOf())
         }
         var compilerLog = logs + "/schemata-compile"
         var builder = new ProcessBuilder(schemataCompilerLaunchCommand(System.getenv("JAVA_TOOL_OPTIONS"), requestPath))
@@ -343,7 +456,7 @@ SchemataPrepared prepareSchemataRunner(RunConfig config, List<InputEntry> entrie
         builder.redirectError(new java.io.File(compilerLog + ".stderr"))
         var admitted = resources.startCommand(builder, config.commandTimeoutMs, start, config.budgetMs)
         var child = admitted.child
-        if (child == null) { return SchemataPrepared(null, "compiler process not admitted", 0, 0) }
+        if (child == null) { return SchemataPrepared(null, "compiler process not admitted", 0, 0, listOf()) }
         var finished = false
         try {
             child.getOutputStream().close()
@@ -354,15 +467,15 @@ SchemataPrepared prepareSchemataRunner(RunConfig config, List<InputEntry> entrie
             compileNanos = System.nanoTime() - compileStart
         }
         if (!finished || resources.commandInterrupted(child)) {
-            return SchemataPrepared(null, "schemata compilation timed out", compileNanos, 0)
+            return SchemataPrepared(null, "schemata compilation timed out", compileNanos, 0, listOf())
         }
         if (!File(responsePath).isFile()) {
-            return SchemataPrepared(null, "schemata compiler produced no reply", compileNanos, 0)
+            return SchemataPrepared(null, "schemata compiler produced no reply", compileNanos, 0, listOf())
         }
         var reply = json.decode<SchemataCompileReply>(readRequired(responsePath))
         File(responsePath).delete()
         if (!reply.success) {
-            return SchemataPrepared(null, "schemata compilation failed: " + reply.diagnostics, compileNanos, 0)
+            return SchemataPrepared(null, "schemata compilation failed: " + reply.diagnostics, compileNanos, 0, reply.excludedFiles)
         }
         var pass0Start = System.nanoTime()
         var worker = new SchemataWorkerSlot(1, temporary + "/schemata-worker-1")
@@ -371,7 +484,7 @@ SchemataPrepared prepareSchemataRunner(RunConfig config, List<InputEntry> entrie
         tempRunner.compileNanos = compileNanos
         try {
             if (!tempRunner.launch(worker, config.commandTimeoutMs, start, config.budgetMs)) {
-                return SchemataPrepared(null, "pass 0 worker not admitted", compileNanos, 0)
+                return SchemataPrepared(null, "pass 0 worker not admitted", compileNanos, 0, reply.excludedFiles)
             }
             var pass0Reply = tempRunner.sendAndWait(worker, "PASS0 " + covFile + " " + reply.maxSwitchId, config.commandTimeoutMs, start, config.budgetMs)
             pass0Nanos = System.nanoTime() - pass0Start
@@ -379,13 +492,13 @@ SchemataPrepared prepareSchemataRunner(RunConfig config, List<InputEntry> entrie
                 tempRunner.retire(worker)
                 if (File(worker.cwd).exists()) { resources.removeVariant(worker.cwd) }
                 if (File(outputDir).exists()) { resources.removeVariant(outputDir) }
-                return SchemataPrepared(null, "pass 0 timed out", compileNanos, pass0Nanos)
+                return SchemataPrepared(null, "pass 0 timed out", compileNanos, pass0Nanos, reply.excludedFiles)
             }
             if (!pass0Reply.startsWith("@@KM@@ PASS0 ")) {
                 tempRunner.retire(worker)
                 if (File(worker.cwd).exists()) { resources.removeVariant(worker.cwd) }
                 if (File(outputDir).exists()) { resources.removeVariant(outputDir) }
-                return SchemataPrepared(null, "pass 0 failed: " + pass0Reply, compileNanos, pass0Nanos)
+                return SchemataPrepared(null, "pass 0 failed: " + pass0Reply, compileNanos, pass0Nanos, reply.excludedFiles)
             }
             var fields = pass0Reply.split(" ")
             var total = fields[2].toInt()
@@ -395,7 +508,7 @@ SchemataPrepared prepareSchemataRunner(RunConfig config, List<InputEntry> entrie
                 tempRunner.retire(worker)
                 if (File(worker.cwd).exists()) { resources.removeVariant(worker.cwd) }
                 if (File(outputDir).exists()) { resources.removeVariant(outputDir) }
-                return SchemataPrepared(null, "pass 0 mismatch: " + failed + " failed of " + total + " tests (baseline " + expectedTests + ")", compileNanos, pass0Nanos)
+                return SchemataPrepared(null, "pass 0 mismatch: " + failed + " failed of " + total + " tests (baseline " + expectedTests + ")", compileNanos, pass0Nanos, reply.excludedFiles)
             }
             var coverage = loadSchemataCoverage(covFile)
             var runner = new SchemataRunner(maxParallel, temporary, outputDir, logs, reply, expectedTests, resources, entries, coverage)
@@ -407,13 +520,13 @@ SchemataPrepared prepareSchemataRunner(RunConfig config, List<InputEntry> entrie
             if (limitMs > config.commandTimeoutMs) { limitMs = config.commandTimeoutMs }
             runner.mutantLimitMs = limitMs
             runner.releaseHealthy(worker)
-            return SchemataPrepared(runner, "", compileNanos, pass0Nanos)
+            return SchemataPrepared(runner, "", compileNanos, pass0Nanos, reply.excludedFiles)
         } catch (Exception error) {
             tempRunner.retire(worker)
             if (File(worker.cwd).exists()) { resources.removeVariant(worker.cwd) }
             if (File(outputDir).exists()) { resources.removeVariant(outputDir) }
             if (!resources.fallbackAllowed()) { throw error.toString() }
-            return SchemataPrepared(null, "pass 0 error: " + error.toString(), compileNanos, pass0Nanos)
+            return SchemataPrepared(null, "pass 0 error: " + error.toString(), compileNanos, pass0Nanos, reply.excludedFiles)
         }
     } finally {
         if (File(buildProject).exists()) { resources.removeVariant(buildProject) }

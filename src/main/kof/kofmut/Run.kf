@@ -398,12 +398,14 @@ class MutationRun {
         if (executed != null) { expectedTests = executed }
         var setupStart = System.nanoTime()
         var reason = ""
+        var excludedFiles: List<String> = listOf()
         try {
             var prepared = prepareSchemataRunner(config, entries, scope, candidates, expectedTests, maxParallelMutants, temporary, logs, start, resources)
             schemataTimings.schemataCompile = prepared.compileNanos
             schemataTimings.schemataPass0 = prepared.pass0Nanos
             schemataTimings.total = System.nanoTime() - setupStart
             reason = prepared.reason
+            excludedFiles = prepared.excludedFiles
             var runner = prepared.runner
             if (runner != null) { schemata = runner }
         } catch (Exception error) {
@@ -411,7 +413,20 @@ class MutationRun {
             if (!resources.fallbackAllowed()) { throw error.toString() }
             reason = "preparation failed: " + error.toString()
         }
-        if (reason == "") { println("mutantSchemata=ready") } else { println("mutantSchemata=disabled: " + singleLine(reason)) }
+        if (reason != "") {
+            println("mutantSchemata=disabled: " + singleLine(reason))
+        } else if (excludedFiles.size == 0) {
+            println("mutantSchemata=ready")
+        } else {
+            var joined = ""
+            for (var file in excludedFiles) {
+                if (joined != "") { joined = joined + ", " }
+                joined = joined + file
+            }
+            var countLabel = "1 file"
+            if (excludedFiles.size != 1) { countLabel = "" + excludedFiles.size + " files" }
+            println("mutantSchemata=partial (excluded " + countLabel + ": " + singleLine(joined) + ")")
+        }
         System.out.flush()
     }
 

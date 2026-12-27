@@ -347,11 +347,46 @@ schemataDetectsOnlyZeroArgVoidLifecycleHooks() {
     println("PASS schemata: lifecycle hook scanner flags all six hooks and ignores non-hooks")
 }
 
+schemataPreservesGroupingParenthesesAndUntouchedChains() {
+    var samples = listOf(
+        "Bool f(Int n) { return (n / 3) % 2 == 0 }",
+        "Bool f(Int n) { return n == 2 && (n / 3) % 2 == 0 }",
+        "Bool f(Int n) { return n == 1 || ((n / 3) % 2 == 0) }",
+        "Bool f(Int n) { return (n / 3) % 2 == 0 && n == 2 }",
+        "Bool f(Int n) { return n % (2 + 1) == 0 }",
+        "Bool f(Int n) { return (n / 3) % (2 + 1) == 0 }",
+        "Bool f(Int n) { return ((n / 3) % 2) == 0 }",
+        "Bool f(Int a, Int b) { return (a + b).toString() == \"3\" }",
+        "class Holder { Int value = 1 }\nBool f(Holder holder) { return (holder).value == 1 }",
+        "Bool f(Int[] arr) { return (arr)[0] == 1 }",
+        "class Ship { Int phase = 0 Int restartFrame = 0 }\nBool f(Ship ship) { return ship.phase == 0 || (ship.phase == 1 && (ship.restartFrame / 3) % 2 == 0) }"
+    )
+    for (var sample in samples) {
+        var result = rewriteSchemataSource(sample, "Parens.kf", 1, listOf())
+        if (result.errors.size != 0) { println("rewrite error for " + sample + ": " + result.errors); assert(false) }
+        var reparsed = scanSource(result.rewritten, "Parens.kf")
+        if (reparsed.errors.size != 0) { println("reparse error for " + sample + "\nrewritten: " + result.rewritten + "\nerrors: " + reparsed.errors); assert(false) }
+    }
+
+    var chain = "Bool g(Int n) { return n == 2 && (n / 3) % 2 == 0 }"
+    var first = rewriteSchemataSource(chain, "Chain.kf", 1, listOf())
+    assert(first.sites.size > 0)
+    var allIds: List<String> = listOf()
+    for (var site in first.sites) { allIds.add(site.id) }
+    var untouched = rewriteSchemataSource(chain, "Chain.kf", 1, allIds)
+    assert(untouched.errors.size == 0)
+    assert(untouched.sites.size == 0)
+    if (untouched.rewritten != chain) { println("expected untouched chain, got: " + untouched.rewritten); assert(false) }
+    assert(!untouched.rewritten.contains("kofmut_schemata.KofMutSwitch"))
+    println("PASS schemata: grouping parentheses and untouched logical chains stay balanced")
+}
+
 main() {
     schemataRewritesAllFamiliesAndExcludesText()
     schemataFlattensLogicalChainsWithRawPrecedence()
     schemataRespectsExclusionsAndLeavesUnchangedFileWithoutImport()
     schemataDetectsOnlyZeroArgVoidLifecycleHooks()
+    schemataPreservesGroupingParenthesesAndUntouchedChains()
     fieldAndLocalResolution()
     textScopesAndUnaryOperands()
     compositeExpressionTraversal()
