@@ -20,7 +20,7 @@ O último comando ilustra caminhos para seu projeto configurado. As [fixtures](.
 
 | Comando ou opção | Contrato |
 | --- | --- |
-| `--version` | Imprime `KofMut <VERSION>` e retorna 0; o fonte atual é `0.4.0` |
+| `--version` | Imprime `KofMut <VERSION>` e retorna 0; o fonte atual é `0.5.0` |
 | Sem argumentos, `--help` ou `-h` | Imprime o uso e retorna 0; não é uma avaliação |
 | `run` | Avalia escopo explícito de produção usando os comandos configurados do projeto |
 | `--project PATH` | Obrigatório; raiz do projeto, resolvida canonicamente a partir do cwd do chamador |
@@ -110,8 +110,9 @@ Adapte caminhos e comandos ao seu projeto. Não há padrões implícitos para ca
 | `maxParallelMutants` | Inteiro JSON original opcional `1..4`; omitido ou JSON `null` significa `1` |
 | `fastJvmCommands` | Booleano JSON opcional; omitido, JSON `null` ou `false` mantém o ambiente herdado; `true` acrescenta `-XX:TieredStopAtLevel=1` a `JAVA_TOOL_OPTIONS` de cada comando do projeto, ao final de um valor existente, e não altera esse valor quando ele já define `-XX:TieredStopAtLevel=` |
 | `warmTestCompiler` | Booleano JSON opcional; omitido, JSON `null` ou `false` avalia todos os mutantes pelos comandos configurados; `true` permite que um compilador de testes aquecido detecte mutantes, como descrito em [Compilador de testes aquecido](#compilador-de-testes-aquecido) |
+| `mutantSchemata` | Booleano JSON opcional; omitido, JSON `null` ou `false` mantém o mutant schemata desativado; `true` compila todos os sites selecionados uma única vez e executa os mutantes cobertos em workers JVM persistentes com isolamento por classloader, como descrito em [Mutant schemata](#mutant-schemata) |
 
-Os números devem conservar forma inteira antes da decodificação tipada. Decimais (incluindo `0.0` e `1.0`), exponenciais como `1e0`, strings, booleanos, inteiros com overflow e tipos incompatíveis são inválidos. `budgetMs` ausente/null, orçamentos negativos e `commandTimeoutMs` ausente/null/não positivo retornam 2 antes de comandos do projeto ou alterações nos inputs. A exceção opcional de null vale apenas para `maxParallelMutants`, `fastJvmCommands` e `warmTestCompiler`; qualquer valor de `fastJvmCommands` ou `warmTestCompiler` diferente de um booleano JSON ou `null` também retorna 2. Configuração e relatório permanecem `schemaVersion: 1`.
+Os números devem conservar forma inteira antes da decodificação tipada. Decimais (incluindo `0.0` e `1.0`), exponenciais como `1e0`, strings, booleanos, inteiros com overflow e tipos incompatíveis são inválidos. `budgetMs` ausente/null, orçamentos negativos e `commandTimeoutMs` ausente/null/não positivo retornam 2 antes de comandos do projeto ou alterações nos inputs. A exceção opcional de null vale apenas para `maxParallelMutants`, `fastJvmCommands`, `warmTestCompiler` e `mutantSchemata`; qualquer valor diferente de um booleano JSON ou `null` para `fastJvmCommands`, `warmTestCompiler` ou `mutantSchemata` também retorna 2. Configuração e relatório permanecem `schemaVersion: 1`.
 
 Os comandos executam como argv com cwd na sandbox, ambiente herdado e stdin fechado. O KofMut não insere destino nem reúne argumentos num comando de shell. Declare em `inputs` cada script e dependência necessários na cópia, incluindo fontes e imports novos ainda não rastreados. Os comandos devem fazer check e testar o escopo selecionado. A JVM é o runtime do KofMut; o projeto avaliado usa o destino escolhido por seus próprios comandos.
 
@@ -131,6 +132,25 @@ Duas diferenças em relação aos comandos configurados afetam apenas `Killed`:
 
 1. `checkCommand` não executa para um mutante detectado desse modo. Um mutante que falha nos testes aquecidos e também seria rejeitado por `checkCommand` — por exemplo, uma mutação que quebra um teste enquanto causa um erro de tipo em outro arquivo que nenhum teste importa, ou viola uma regra própria num wrapper — pode ficar `Killed` em vez de descartado.
 2. Todos os arquivos de teste executam numa única JVM, enquanto `kof test` inicia uma por arquivo de teste. Um mutante que deixa estado em memória pode fazer um arquivo de teste posterior falhar e ficar `Killed` onde arquivos separados o deixariam sobreviver.
+
+Compare os estados dos mutantes com e sem a opção antes de depender dela.
+
+### Mutant schemata
+
+`mutantSchemata: true` compila todos os sites de mutação selecionados de uma execução em um único build JVM instrumentado e protegido por `kofmut_schemata.KofMutSwitch`, evitando recompilação por mutante. Depois que a baseline oficial passa e os candidatos são selecionados, o KofMut exige exatamente um item em `testRoots` e inspeciona a AST de cada arquivo de teste `.kf`, `.kof` e `.ptkf` em busca de hooks de ciclo de vida `void` de nível superior sem parâmetros (`beforeAll`, `afterAll`, `setup`, `beforeEach`, `teardown`, `afterEach`). Quando qualquer hook existe, o schemata é recusado explicitamente porque compilar todos os arquivos de teste juntos mesclaria ou colidiria hooks.
+
+Quando elegível, o KofMut reescreve expressões candidatas usando o lexer e o parser oficiais do Kof. Cadeias máximas sem parênteses de `&&` e `||` usam reescrita plana na raiz da cadeia, preservando a precedência exata dos tokens originais (`&&` acima de `||`) em cada ramo mutado e mantendo `KofMutSwitch.is(id)` em toda condição de `IfExpr`. Um processo compilador `setsid` de vida curta (`-Xmx768m`, a menos que `JAVA_TOOL_OPTIONS` já defina `-Xmx`, `-XX:MaxHeapSize=` ou `-XX:MaxRAMPercentage=`) compila o build instrumentado, exclui iterativamente sites implicados por diagnósticos `ERROR` de compilação e encerra para liberar a memória do compilador.
+
+Em seguida, um worker `setsid` persistente executa o Pass 0 (sem mutação, gravando cobertura por teste) e exige zero falhas com a contagem exata de testes da baseline. O stdout então imprime exatamente uma linha: `mutantSchemata=ready` ou `mutantSchemata=disabled: <reason>`. Quando `mutantSchemata: true` e `warmTestCompiler: true` estão configurados juntos, `mutantSchemata` roda primeiro; se imprimir `mutantSchemata=ready`, `warmTestCompiler` não é iniciado e não imprime linha de status. Se `mutantSchemata` ficar desativado na preparação ou no Pass 0, a execução recorre a `warmTestCompiler` (se ativado) ou aos comandos oficiais.
+
+Durante a avaliação, um pool sob demanda de até `maxParallelMutants` workers persistentes (`-Xmx512m`, a menos que `JAVA_TOOL_OPTIONS` já defina um limite de heap) executa somente os testes que cobrem cada site com fail-fast. Cada mutante roda em um `URLClassLoader` novo (`freshcl`), fechado ao final, para que inicializadores `<clinit>` executem novamente sob o ID ativo e estado estático não vaze entre mutantes. Os workers redirecionam `System.out` e `System.err` para seus arquivos de log e trocam mensagens enquadradas com `@@KM@@ ` no stdout original. Cada mutante tem prazo igual ao menor valor entre `commandTimeoutMs` e `5000 + 5 *` duração do Pass 0 em milissegundos (e `budgetMs` restante). Um timeout encerra e recria o worker sem aposentar a vaga; duas falhas consecutivas que não sejam timeout aposentam a vaga e caem para os comandos oficiais sem travamento quando todas as vagas forem aposentadas.
+
+Somente `Killed` (fase `test`) vem do mutant schemata; sua `evidence` inclui a contagem fail-fast, o total da baseline, o nome legível do teste que falhou, `mutant schemata` e o caminho do log do worker. Sobreviventes, sites sem cobertura, sites excluídos na compilação, timeouts e erros de worker sempre recorrem a `checkCommand` e `testCommand` em uma cópia nova. O `timings.tsv` ganha uma linha de preparação `schemata` e as colunas `schemataCompileMs`, `schemataPass0Ms` e `schemataTestMs` quando `mutantSchemata` é solicitado.
+
+Duas diferenças em relação aos comandos configurados afetam apenas `Killed`:
+
+1. `checkCommand` não executa para um mutante detectado desse modo. Um mutante que falha nos testes do schemata e também seria rejeitado por `checkCommand` em outro arquivo não importado por testes (ou por uma regra própria num wrapper) pode ficar `Killed` em vez de descartado.
+2. Todos os arquivos de teste são compilados em um único programa (`compileForTestsSources`). Cada mutante continua usando um `URLClassLoader` novo, isolando estado estático entre mutantes, mas os arquivos de teste rodam dentro de um mesmo loader por mutante.
 
 Compare os estados dos mutantes com e sem a opção antes de depender dela.
 

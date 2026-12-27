@@ -68,6 +68,19 @@ Memory and heap limit, measured on 2026-12-26 on a disposable clone of SiFuture 
 - `-Xmx1024m` peaked at `3.30 GiB` PSS; `-Xmx512m` (`2.39 GiB`) and `-Xmx384m` (`2.42 GiB`) hit diminishing returns from non-heap JVM memory while leaving less headroom for larger projects.
 - Gap: runs after the first `-Xmx768m` run had `foreignCoreMax` `2.45–6.22`, so their timings are not clean; memory, stability and `states.tsv` identity remain valid. Evidence: `.agent/tmp/perf/warm-test-compiler-memory-2026-12-26/`.
 
+## Mutant schemata
+
+Measured on 2026-12-26 on disposable clones of SiFuture `02be4037` (`fastJvmCommands: true`, `maxParallelMutants: 4`, `budgetMs: 0`, `balanced` profile, Kof `0.8.1`), with `scripts/measure-run` and 0.5 s `/proc/<pid>/smaps_rollup` polling. Evidence: `.agent/tmp/perf/mutant-schemata-2026-12-26/` (source repo manifest unchanged).
+
+| Scope | Mutants | Off | `warmTestCompiler: true` | `mutantSchemata: true` | `foreignCoreMax` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `ControlKeys.kf` | 70 (all Killed) | 167.3 s | 57.3 s | 9.8 s | 1.69 to 3.88 |
+| `sifuture/game/` (28 files) | 618 (all Killed) | not re-run | not re-run | 26.8 s | 2.46 |
+
+- `ControlKeys.kf` produced identical `states.tsv` sha256 `8294c46fa55c21a72d65806e44a081f9b8cbabc630b99d77003d0d8611637bf8` across all three runs (matching the earlier `be66fe7` hash).
+- On `sifuture/game/` (618 mutants, `schemataCompileMs` 3232 ms, `schemataPass0Ms` 329 ms), 615/618 were killed directly by `mutant schemata` (including `BossSpecial.kf:516:||`); the 3 fallbacks were `Rules.kf` static field initializers (`368`, `662`, `729`). Peak summed PSS was `632.2 MiB` for the compiler (exits before workers start) and `2027.9 MiB` for the worker pool.
+- Gap: `foreignCoreMax` stayed above `1.0` (`1.69–3.88`), so timings are indicative rather than clean; parity, kill counts and PSS bounds remain valid.
+
 ## Identity check
 
 Every A, C and F run produced the same sorted `id<TAB>status<TAB>phase` list. On SiFuture `15f8f4a`, the sha256 of `states.tsv` from `scripts/measure-run` is:
