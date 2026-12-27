@@ -1,0 +1,425 @@
+package kofmut
+
+import java.io.BufferedReader
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.OutputStream
+import java.io.Reader
+import java.lang.Class
+import java.lang.Exception
+import java.lang.Process
+import java.lang.ProcessBuilder
+import java.lang.Runnable
+import java.lang.System
+import java.lang.Thread
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+
+record SchemataKillResult(Bool killed, String evidence, Long nanos)
+
+String schemataWorkerHeapOption() { return "-Xmx512m" }
+
+String[] schemataCompilerLaunchCommand(Object? inheritedJavaToolOptions, String requestPath) {
+    var arguments: List<String> = listOf("setsid", System.getProperty("java.home") + "/bin/java")
+    if (!inheritedJavaToolOptionsSetHeapLimit(inheritedJavaToolOptions)) { arguments.add(warmCompilerHeapOption()) }
+    arguments.add("-cp")
+    arguments.add(System.getProperty("java.class.path"))
+    arguments.add("kofmut.SchemataCompilerEntry")
+    arguments.add(requestPath)
+    var argv = new String[arguments.size]
+    for (var i = 0; i < arguments.size; i++) { argv[i] = arguments.get(i) }
+    return argv
+}
+
+String[] schemataWorkerLaunchCommand(Object? inheritedJavaToolOptions, List<String> jvmFlags, String outputDir, String mainClass, String logPath) {
+    var arguments: List<String> = listOf("setsid", System.getProperty("java.home") + "/bin/java")
+    if (!inheritedJavaToolOptionsSetHeapLimit(inheritedJavaToolOptions)) { arguments.add(schemataWorkerHeapOption()) }
+    for (var flag in jvmFlags) { arguments.add(flag) }
+    arguments.add("-cp")
+    arguments.add(System.getProperty("java.class.path"))
+    arguments.add("kofmut.SchemataWorkerEntry")
+    arguments.add("--out")
+    arguments.add(outputDir)
+    arguments.add("--main")
+    arguments.add(mainClass)
+    arguments.add("--log")
+    arguments.add(logPath)
+    var argv = new String[arguments.size]
+    for (var i = 0; i < arguments.size; i++) { argv[i] = arguments.get(i) }
+    return argv
+}
+
+class SchemataStreamPump implements Runnable {
+    InputStream stream
+    LinkedBlockingQueue<String> queue
+
+    constructor(InputStream source, LinkedBlockingQueue<String> target) {
+        stream = source
+        queue = target
+    }
+
+    void run() {
+        var reader = new BufferedReader(new InputStreamReader(stream) as Reader)
+        try {
+            var line = reader.readLine()
+            while (line != null) {
+                if (line.startsWith("@@KM@@ ")) { queue.put(line) }
+                line = reader.readLine()
+            }
+        } catch (Exception ignored) { }
+        queue.offer("@@EOF@@")
+    }
+}
+
+class SchemataWorkerSlot {
+    Int number
+    Int generation = 0
+    Int failures = 0
+    List<Process> process = listOf()
+    List<OutputStream> input = listOf()
+    List<LinkedBlockingQueue<String>> replies = listOf()
+    String logPath = ""
+    String cwd = ""
+
+    constructor(Int identifier, String workingDir) {
+        number = identifier
+        cwd = workingDir
+    }
+}
+
+class SchemataRunner {
+    ReentrantLock lock = new ReentrantLock()
+    List<SchemataWorkerSlot> idle = listOf()
+    List<SchemataWorkerSlot> allSlots = listOf()
+    Int created = 0
+    Int retired = 0
+    Int capacity
+    Int maxSlots
+    String sandbox
+    String outputDir
+    String logs
+    String mainClass
+    Int expectedTests
+    List<String> jvmFlags
+    List<String> testNames
+    Map<String, SchemataActiveSite> siteByMutantId = mapOf()
+    Map<Int, String> coverageBySwitchId = mapOf()
+    Long mutantLimitMs = 5000
+    Long compileNanos = 0
+    Long pass0Nanos = 0
+    RunResources resources
+    List<InputEntry> entries
+
+    constructor(Int parallelLimit, String temporary, String output, String evidence, SchemataCompileReply reply, Int baselineTests, RunResources owner, List<InputEntry> snapshot, Map<Int, String> coverage) {
+        maxSlots = parallelLimit
+        sandbox = temporary
+        outputDir = output
+        logs = evidence
+        mainClass = reply.mainClass
+        expectedTests = baselineTests
+        jvmFlags = reply.jvmFlags
+        testNames = reply.testNames
+        resources = owner
+        entries = snapshot
+        coverageBySwitchId = coverage
+        var coveredCount = 0
+        for (var site in reply.sites) {
+            siteByMutantId.put(site.id, site)
+            var spec = coverage.getOrDefault(site.switchId, "")
+            if (spec != "") { coveredCount++ }
+        }
+        var scaled = coveredCount / 8
+        if (scaled < 1) { scaled = 1 }
+        if (scaled > maxSlots) { scaled = maxSlots }
+        capacity = scaled
+    }
+
+    Bool launch(SchemataWorkerSlot slot, Long timeoutMs, Long start, Long budgetMs) {
+        if (!File(slot.cwd).isDirectory()) {
+            resources.prepare(entries, slot.cwd)
+        }
+        slot.generation++
+        slot.logPath = logs + "/schemata-worker-" + slot.number + "-" + slot.generation + ".log"
+        var builder = new ProcessBuilder(schemataWorkerLaunchCommand(System.getenv("JAVA_TOOL_OPTIONS"), jvmFlags, outputDir, mainClass, slot.logPath))
+        builder.directory(new java.io.File(slot.cwd))
+        builder.redirectError(new java.io.File(slot.logPath + ".err"))
+        var admitted = resources.startCommand(builder, timeoutMs, start, budgetMs)
+        var child = admitted.child
+        if (child == null) { return false }
+        var queue = new LinkedBlockingQueue<String>()
+        var inputStream = Class.forName("java.lang.Process").getMethod("getInputStream", new Class[0]).invoke(child, new Object[0]) as InputStream
+        var pump = new Thread(new SchemataStreamPump(inputStream, queue) as Runnable)
+        pump.setDaemon(true)
+        pump.start()
+        slot.process = listOf(child)
+        slot.input = listOf(child.getOutputStream())
+        var queues: List<LinkedBlockingQueue<String>> = listOf()
+        queues.add(queue)
+        slot.replies = queues
+        return true
+    }
+
+    void retire(SchemataWorkerSlot slot) {
+        var running = slot.process
+        slot.process = listOf()
+        slot.input = listOf()
+        slot.replies = listOf()
+        for (var child in running) { resources.retire(child) }
+    }
+
+    SchemataWorkerSlot? takeSlot(Long start, Long budgetMs) {
+        while (resources.fallbackAllowed() && !budgetExpired(start, budgetMs)) {
+            lock.lock()
+            try {
+                if (idle.size > 0) {
+                    var slot = idle.get(idle.size - 1)
+                    idle.remove(idle.size - 1)
+                    return slot
+                }
+                if (created < capacity) {
+                    created++
+                    var createdSlot = new SchemataWorkerSlot(created, sandbox + "/schemata-worker-" + created)
+                    allSlots.add(createdSlot)
+                    return createdSlot
+                }
+                if (retired >= capacity) { return null }
+            } finally { lock.unlock() }
+            Thread.sleep(5 as Long)
+        }
+        return null
+    }
+
+    void releaseHealthy(SchemataWorkerSlot slot) {
+        slot.failures = 0
+        lock.lock()
+        try { idle.add(slot) } finally { lock.unlock() }
+    }
+
+    void releaseAfterTimeout(SchemataWorkerSlot slot) {
+        retire(slot)
+        lock.lock()
+        try { idle.add(slot) } finally { lock.unlock() }
+    }
+
+    void releaseAfterCrash(SchemataWorkerSlot slot) {
+        retire(slot)
+        slot.failures++
+        lock.lock()
+        try {
+            if (slot.failures < consecutiveFailuresThatRetireASlot()) {
+                idle.add(slot)
+            } else {
+                retired++
+            }
+        } finally { lock.unlock() }
+    }
+
+    String sendAndWait(SchemataWorkerSlot slot, String command, Long deadlineMs, Long start, Long budgetMs) {
+        var effective = deadlineMs
+        if (budgetMs > 0) {
+            var remaining = budgetMs - elapsedMs(start)
+            if (remaining < effective) { effective = remaining }
+        }
+        if (effective <= 0) { return "@@TIMEOUT@@" }
+        try {
+            var out = slot.input.get(0)
+            out.write((command + "\n").getBytes())
+            out.flush()
+        } catch (Exception error) { return "@@EOF@@" }
+        var line = slot.replies.get(0).poll(effective, TimeUnit.MILLISECONDS)
+        if (line != null) { return line as String }
+        return "@@TIMEOUT@@"
+    }
+
+    SchemataKillResult? attemptKill(MutantResult mutant, Long start, Long budgetMs) {
+        var site = siteByMutantId.get(mutant.id)
+        if (site == null) { return null }
+        var spec = coverageBySwitchId.getOrDefault(site.switchId, "")
+        if (spec == "") { return null }
+        var began = System.nanoTime()
+        var slot = takeSlot(start, budgetMs)
+        if (slot == null) { return null }
+        var workerLog = slot.logPath
+        try {
+            if (slot.process.size == 0 || !slot.process.get(0).isAlive()) {
+                retire(slot)
+                if (!launch(slot, mutantLimitMs, start, budgetMs)) {
+                    releaseAfterCrash(slot)
+                    return null
+                }
+            }
+            workerLog = slot.logPath
+            var reply = sendAndWait(slot, "RUN " + site.switchId + " " + spec, mutantLimitMs, start, budgetMs)
+            if (reply == "@@TIMEOUT@@") {
+                releaseAfterTimeout(slot)
+                return null
+            }
+            if (reply == "@@EOF@@" || !reply.startsWith("@@KM@@ ")) {
+                releaseAfterCrash(slot)
+                return null
+            }
+            var parts = reply.split(" ")
+            if (parts.length >= 2 && parts[1] == "SURVIVED") {
+                releaseHealthy(slot)
+                return null
+            }
+            if (parts.length >= 6 && parts[1] == "KILLED") {
+                var ran = parts[3].toInt()
+                var failingIndex = parts[4].toInt()
+                var testName = "test_" + failingIndex
+                if (failingIndex >= 0 && failingIndex < testNames.size) { testName = testNames.get(failingIndex) }
+                var evidence = "1 failed (after " + ran + " of " + expectedTests + " tests; test: " + testName + "); mutant schemata; log: " + workerLog
+                releaseHealthy(slot)
+                return SchemataKillResult(true, evidence, System.nanoTime() - began)
+            }
+            releaseAfterCrash(slot)
+            return null
+        } catch (Exception error) {
+            releaseAfterCrash(slot)
+            if (!resources.fallbackAllowed()) { throw error.toString() }
+            return null
+        }
+    }
+
+    void close() {
+        lock.lock()
+        try {
+            for (var slot in allSlots) {
+                retire(slot)
+                if (File(slot.cwd).exists()) { resources.removeVariant(slot.cwd) }
+            }
+            allSlots = listOf()
+            idle = listOf()
+            if (File(outputDir).exists()) { resources.removeVariant(outputDir) }
+        } finally { lock.unlock() }
+    }
+}
+
+record SchemataPrepared(SchemataRunner? runner, String reason, Long compileNanos, Long pass0Nanos)
+
+Map<Int, String> loadSchemataCoverage(String covFile) {
+    var coverage: Map<Int, String> = mapOf()
+    var text = readRequired(covFile)
+    for (var raw in text.split("\n")) {
+        var line = raw.trim()
+        if (line != "") {
+            var fields = line.split("\t")
+            if (fields.length >= 2 && fields[1] != "") {
+                coverage.put(fields[0].toInt(), fields[1])
+            }
+        }
+    }
+    return coverage
+}
+
+SchemataPrepared prepareSchemataRunner(RunConfig config, List<InputEntry> entries, List<String> scope, List<MutantResult> candidates, Int expectedTests, Int maxParallel, String temporary, String logs, Long start, RunResources resources) {
+    if (config.testRoots.size != 1) { return SchemataPrepared(null, "exactly one testRoots item is required", 0, 0) }
+    if (candidates.size == 0) { return SchemataPrepared(null, "no candidates to evaluate", 0, 0) }
+    var buildProject = temporary + "/schemata-build"
+    var switchRoot = temporary + "/schemata-switch"
+    var outputDir = temporary + "/schemata-output"
+    var requestPath = temporary + "/schemata-compile-request.json"
+    var responsePath = temporary + "/schemata-compile-reply.json"
+    var covFile = temporary + "/schemata-coverage.tsv"
+    resources.prepare(entries, buildProject)
+    var compileStart = System.nanoTime()
+    var compileNanos: Long = 0
+    var pass0Nanos: Long = 0
+    try {
+        var testRoot = buildProject + "/" + relativeInput(config.testRoots.get(0))
+        var hook = findLifecycleHook(testRoot)
+        if (hook != "") {
+            return SchemataPrepared(null, "lifecycle hook detected (" + hook + ")", 0, 0)
+        }
+        if (!File(requestPath).writeText(json.encode(SchemataCompileRequest(buildProject, testRoot, switchRoot, outputDir, responsePath, scope)))) {
+            return SchemataPrepared(null, "cannot write compile request", 0, 0)
+        }
+        var compilerLog = logs + "/schemata-compile"
+        var builder = new ProcessBuilder(schemataCompilerLaunchCommand(System.getenv("JAVA_TOOL_OPTIONS"), requestPath))
+        builder.directory(new java.io.File(temporary))
+        builder.redirectOutput(new java.io.File(compilerLog + ".stdout"))
+        builder.redirectError(new java.io.File(compilerLog + ".stderr"))
+        var admitted = resources.startCommand(builder, config.commandTimeoutMs, start, config.budgetMs)
+        var child = admitted.child
+        if (child == null) { return SchemataPrepared(null, "compiler process not admitted", 0, 0) }
+        var finished = false
+        try {
+            child.getOutputStream().close()
+            var waitMs = admitted.timeoutMs - elapsedMs(admitted.clock)
+            if (waitMs > 0) { finished = child.waitFor(waitMs, TimeUnit.MILLISECONDS) }
+        } finally {
+            resources.releaseCommand(child, start, config.budgetMs)
+            compileNanos = System.nanoTime() - compileStart
+        }
+        if (!finished || resources.commandInterrupted(child)) {
+            return SchemataPrepared(null, "schemata compilation timed out", compileNanos, 0)
+        }
+        if (!File(responsePath).isFile()) {
+            return SchemataPrepared(null, "schemata compiler produced no reply", compileNanos, 0)
+        }
+        var reply = json.decode<SchemataCompileReply>(readRequired(responsePath))
+        File(responsePath).delete()
+        if (!reply.success) {
+            return SchemataPrepared(null, "schemata compilation failed: " + reply.diagnostics, compileNanos, 0)
+        }
+        var pass0Start = System.nanoTime()
+        var worker = new SchemataWorkerSlot(1, temporary + "/schemata-worker-1")
+        var tempRunner = new SchemataRunner(maxParallel, temporary, outputDir, logs, reply, expectedTests, resources, entries, mapOf())
+        tempRunner.created = 1
+        tempRunner.compileNanos = compileNanos
+        try {
+            if (!tempRunner.launch(worker, config.commandTimeoutMs, start, config.budgetMs)) {
+                return SchemataPrepared(null, "pass 0 worker not admitted", compileNanos, 0)
+            }
+            var pass0Reply = tempRunner.sendAndWait(worker, "PASS0 " + covFile + " " + reply.maxSwitchId, config.commandTimeoutMs, start, config.budgetMs)
+            pass0Nanos = System.nanoTime() - pass0Start
+            if (pass0Reply == "@@TIMEOUT@@") {
+                tempRunner.retire(worker)
+                if (File(worker.cwd).exists()) { resources.removeVariant(worker.cwd) }
+                if (File(outputDir).exists()) { resources.removeVariant(outputDir) }
+                return SchemataPrepared(null, "pass 0 timed out", compileNanos, pass0Nanos)
+            }
+            if (!pass0Reply.startsWith("@@KM@@ PASS0 ")) {
+                tempRunner.retire(worker)
+                if (File(worker.cwd).exists()) { resources.removeVariant(worker.cwd) }
+                if (File(outputDir).exists()) { resources.removeVariant(outputDir) }
+                return SchemataPrepared(null, "pass 0 failed: " + pass0Reply, compileNanos, pass0Nanos)
+            }
+            var fields = pass0Reply.split(" ")
+            var total = fields[2].toInt()
+            var failed = fields[3].toInt()
+            var durationUs = fields[4].toLong()
+            if (total != expectedTests || total != reply.testNames.size || failed != 0) {
+                tempRunner.retire(worker)
+                if (File(worker.cwd).exists()) { resources.removeVariant(worker.cwd) }
+                if (File(outputDir).exists()) { resources.removeVariant(outputDir) }
+                return SchemataPrepared(null, "pass 0 mismatch: " + failed + " failed of " + total + " tests (baseline " + expectedTests + ")", compileNanos, pass0Nanos)
+            }
+            var coverage = loadSchemataCoverage(covFile)
+            var runner = new SchemataRunner(maxParallel, temporary, outputDir, logs, reply, expectedTests, resources, entries, coverage)
+            runner.compileNanos = compileNanos
+            runner.pass0Nanos = pass0Nanos
+            runner.created = 1
+            runner.allSlots.add(worker)
+            var limitMs = 5000 + 5 * (durationUs / 1000)
+            if (limitMs > config.commandTimeoutMs) { limitMs = config.commandTimeoutMs }
+            runner.mutantLimitMs = limitMs
+            runner.releaseHealthy(worker)
+            return SchemataPrepared(runner, "", compileNanos, pass0Nanos)
+        } catch (Exception error) {
+            tempRunner.retire(worker)
+            if (File(worker.cwd).exists()) { resources.removeVariant(worker.cwd) }
+            if (File(outputDir).exists()) { resources.removeVariant(outputDir) }
+            if (!resources.fallbackAllowed()) { throw error.toString() }
+            return SchemataPrepared(null, "pass 0 error: " + error.toString(), compileNanos, pass0Nanos)
+        }
+    } finally {
+        if (File(buildProject).exists()) { resources.removeVariant(buildProject) }
+        if (File(switchRoot).exists()) { resources.removeVariant(switchRoot) }
+        File(requestPath).delete()
+        File(responsePath).delete()
+        File(covFile).delete()
+    }
+}

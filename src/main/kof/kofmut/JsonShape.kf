@@ -52,6 +52,8 @@ void validateConfigShape(Map<String, Object> config) {
     if (fastJvm != null && !jsonBoolean(fastJvm)) { throw "fastJvmCommands must be a JSON boolean" }
     var warmCompiler = config.get("warmTestCompiler")
     if (warmCompiler != null && !jsonBoolean(warmCompiler)) { throw "warmTestCompiler must be a JSON boolean" }
+    var schemata = config.get("mutantSchemata")
+    if (schemata != null && !jsonBoolean(schemata)) { throw "mutantSchemata must be a JSON boolean" }
     var schemaVersion = config.get("schemaVersion")
     if (!jsonInteger(schemaVersion) || "" + schemaVersion != "1" || !jsonInteger(config.get("commandTimeoutMs")) || !jsonInteger(config.get("budgetMs"))) { throw "Configuration versions and time limits must be JSON integers" }
     requireStrings(config.get("sourceRoots"))
@@ -75,6 +77,7 @@ Bool configuredBoolean(Map<String, Object> config, String key) {
 
 Bool configuredFastJvm(Map<String, Object> config) { return configuredBoolean(config, "fastJvmCommands") }
 Bool configuredWarmTestCompiler(Map<String, Object> config) { return configuredBoolean(config, "warmTestCompiler") }
+Bool configuredMutantSchemata(Map<String, Object> config) { return configuredBoolean(config, "mutantSchemata") }
 
 void validateCheckShape(String jsonText) {
     var check = jsonObject(jsonText)

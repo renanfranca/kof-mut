@@ -1,0 +1,269 @@
+package kofmut
+
+import java.io.BufferedReader
+import java.io.FileOutputStream
+import java.io.InputStreamReader
+import java.io.OutputStream
+import java.io.PrintStream
+import java.io.Reader
+import java.lang.Class
+import java.lang.ClassLoader
+import java.lang.Exception
+import java.lang.System
+import java.lang.reflect.Array
+import java.lang.reflect.Field
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
+import java.net.URL
+import java.net.URLClassLoader
+import java.nio.charset.StandardCharsets
+import java.util.ArrayList
+
+String sanitizeProtocolText(String value) {
+    return value.replace("\n", " ").replace("\r", " ").replace("\t", " ").trim()
+}
+
+Int[] parseTestIndices(String spec) {
+    if (spec == "" || spec == "NONE") { return new Int[0] }
+    var parts = spec.split(",")
+    var result: List<Int> = listOf()
+    for (var part in parts) {
+        var trimmed = part.trim()
+        if (trimmed != "") { result.add(trimmed.toInt()) }
+    }
+    var array = new Int[result.size]
+    for (var i = 0; i < result.size; i++) { array[i] = result.get(i) }
+    return array
+}
+
+List<Method> discoverTestMethods(Class mainClass) {
+    var byIndex: Map<Int, Method> = mapOf()
+    var maxIndex = -1
+    var methods = mainClass.getDeclaredMethods()
+    var i = 0
+    while (i < methods.length) {
+        var method = methods[i]
+        var name = method.getName()
+        if (name.startsWith("kof_test_") && method.getParameterCount() == 0 && Modifier.isStatic(method.getModifiers())) {
+            method.setAccessible(true)
+            var index = name.substring(9).toInt()
+            byIndex.put(index, method)
+            if (index > maxIndex) { maxIndex = index }
+        }
+        i++
+    }
+    var ordered: List<Method> = listOf()
+    var index = 0
+    while (index <= maxIndex) {
+        var method = byIndex.get(index)
+        if (method != null) { ordered.add(method) }
+        index++
+    }
+    return ordered
+}
+
+Object? reflectedCause(InvocationTargetException error) {
+    return Class.forName("java.lang.Throwable").getMethod("getCause", new Class[0]).invoke(error, new Object[0])
+}
+
+URLClassLoader openRuntimeParent() {
+    var urls: List<URL> = listOf()
+    for (var entry in System.getProperty("java.class.path").split(":")) {
+        if (entry != "") {
+            var file = new java.io.File(entry)
+            if (file.isFile()) { urls.add(file.toURI().toURL()) }
+        }
+    }
+    var urlArray = new URL[urls.size]
+    for (var i = 0; i < urls.size; i++) { urlArray[i] = urls.get(i) }
+    var platformLoader = Class.forName("java.lang.ClassLoader").getMethod("getPlatformClassLoader", new Class[0]).invoke(null, new Object[0]) as ClassLoader
+    return new URLClassLoader(urlArray, platformLoader)
+}
+
+URLClassLoader openSuiteLoader(String outDir, ClassLoader runtimeParent) {
+    var urls = new URL[1]
+    urls[0] = new java.io.File(outDir).toURI().toURL()
+    return new URLClassLoader(urls, runtimeParent)
+}
+
+void runSchemataPass0(String outDir, String mainClassName, String covFile, Int maxSiteId, PrintStream protocolOut, ClassLoader runtimeParent) {
+    var loader = openSuiteLoader(outDir, runtimeParent)
+    try {
+        var switchClass = Class.forName("kofmut_schemata.KofMutSwitch", true, loader)
+        var activeField = switchClass.getDeclaredField("active")
+        var recordingField = switchClass.getDeclaredField("recording")
+        var hitsField = switchClass.getDeclaredField("hits")
+        activeField.setAccessible(true)
+        recordingField.setAccessible(true)
+        hitsField.setAccessible(true)
+        var hits = hitsField.get(null)
+        var hitsLength = Array.getLength(hits)
+
+        var mainClass = Class.forName(mainClassName, true, loader)
+        var tests = discoverTestMethods(mainClass)
+
+        activeField.setInt(null, 0)
+        recordingField.setBoolean(null, true)
+
+        var covered: List<List<Int>> = listOf()
+        var init = 0
+        while (init <= maxSiteId) {
+            covered.add(listOf())
+            init++
+        }
+
+        var failed = 0
+        var firstError = ""
+        var started = System.nanoTime()
+        var ti = 0
+        while (ti < tests.size) {
+            var h = 0
+            while (h < hitsLength) {
+                Array.setBoolean(hits, h, false)
+                h++
+            }
+            try {
+                tests.get(ti).invoke(null, new Object[0])
+            } catch (InvocationTargetException error) {
+                failed++
+                if (firstError == "") {
+                    var cause = reflectedCause(error)
+                    var message = "failure"
+                    if (cause != null) { message = "" + cause }
+                    firstError = tests.get(ti).getName() + ":" + sanitizeProtocolText(message)
+                }
+            }
+            var limit = maxSiteId
+            if (hitsLength - 1 < limit) { limit = hitsLength - 1 }
+            var id = 1
+            while (id <= limit) {
+                if (Array.getBoolean(hits, id)) {
+                    covered.get(id).add(ti)
+                }
+                id++
+            }
+            ti++
+        }
+        var durationUs = (System.nanoTime() - started) / 1000
+        var content = ""
+        var id = 1
+        while (id <= maxSiteId) {
+            var line = "" + id + "\t"
+            var indices = covered.get(id)
+            var j = 0
+            while (j < indices.size) {
+                if (j > 0) { line = line + "," }
+                line = line + indices.get(j)
+                j++
+            }
+            content = content + line + "\n"
+            id++
+        }
+        if (!File(covFile).writeText(content)) {
+            protocolOut.println("@@KM@@ ERR cannot_write_coverage")
+            protocolOut.flush()
+            return
+        }
+        var errToken = "none"
+        if (firstError != "") { errToken = firstError }
+        protocolOut.println("@@KM@@ PASS0 " + tests.size + " " + failed + " " + durationUs + " " + errToken)
+        protocolOut.flush()
+    } finally { loader.close() }
+}
+
+void runSchemataMutant(String outDir, String mainClassName, Int siteId, String testSpec, PrintStream protocolOut, ClassLoader runtimeParent) {
+    var loader = openSuiteLoader(outDir, runtimeParent)
+    try {
+        var switchClass = Class.forName("kofmut_schemata.KofMutSwitch", true, loader)
+        var activeField = switchClass.getDeclaredField("active")
+        var recordingField = switchClass.getDeclaredField("recording")
+        activeField.setAccessible(true)
+        recordingField.setAccessible(true)
+        activeField.setInt(null, siteId)
+        recordingField.setBoolean(null, false)
+
+        var mainClass = Class.forName(mainClassName, true, loader)
+        var tests = discoverTestMethods(mainClass)
+        var indices = parseTestIndices(testSpec)
+
+        var started = System.nanoTime()
+        var ran = 0
+        var i = 0
+        while (i < indices.length) {
+            var ti = indices[i]
+            if (ti >= 0 && ti < tests.size) {
+                ran++
+                try {
+                    tests.get(ti).invoke(null, new Object[0])
+                } catch (InvocationTargetException error) {
+                    var durationUs = (System.nanoTime() - started) / 1000
+                    var cause = reflectedCause(error)
+                    var causeName = "failure"
+                    if (cause != null) { causeName = cause.getClass().getName() }
+                    protocolOut.println("@@KM@@ KILLED " + siteId + " " + ran + " " + ti + " " + durationUs + " " + sanitizeProtocolText(causeName))
+                    protocolOut.flush()
+                    return
+                }
+            }
+            i++
+        }
+        var durationUs = (System.nanoTime() - started) / 1000
+        protocolOut.println("@@KM@@ SURVIVED " + siteId + " " + ran + " " + durationUs)
+        protocolOut.flush()
+    } finally { loader.close() }
+}
+
+class SchemataWorkerEntry {
+    static void main(String[] arguments) {
+        var outDir = ""
+        var mainClassName = ""
+        var logPath = ""
+        var i = 0
+        while (i < arguments.length) {
+            var arg = arguments[i]
+            if (arg == "--out" && i + 1 < arguments.length) { outDir = arguments[i + 1]; i = i + 2 }
+            else if (arg == "--main" && i + 1 < arguments.length) { mainClassName = arguments[i + 1]; i = i + 2 }
+            else if (arg == "--log" && i + 1 < arguments.length) { logPath = arguments[i + 1]; i = i + 2 }
+            else { process.exit(2) }
+        }
+        if (outDir == "" || mainClassName == "" || logPath == "") { process.exit(2) }
+        var protocolOut = System.out
+        var logStream = new PrintStream(new FileOutputStream(logPath, true) as OutputStream, true, "UTF-8")
+        System.setOut(logStream)
+        System.setErr(logStream)
+        var runtimeParent = openRuntimeParent()
+        var reader = new BufferedReader(new InputStreamReader(System.in) as Reader)
+        try {
+            var line = reader.readLine()
+            while (line != null) {
+                var trimmed = line.trim()
+                if (trimmed != "") {
+                    var parts = trimmed.split(" ")
+                    var command = parts[0]
+                    if (command == "QUIT") {
+                        protocolOut.println("@@KM@@ BYE")
+                        protocolOut.flush()
+                        process.exit(0)
+                    } else if (command == "PASS0" && parts.length >= 3) {
+                        runSchemataPass0(outDir, mainClassName, parts[1], parts[2].toInt(), protocolOut, runtimeParent)
+                    } else if (command == "RUN" && parts.length >= 3) {
+                        runSchemataMutant(outDir, mainClassName, parts[1].toInt(), parts[2], protocolOut, runtimeParent)
+                    } else {
+                        protocolOut.println("@@KM@@ ERR unknown_command")
+                        protocolOut.flush()
+                    }
+                }
+                line = reader.readLine()
+            }
+        } catch (Exception error) {
+            protocolOut.println("@@KM@@ ERR " + sanitizeProtocolText(error.toString()))
+            protocolOut.flush()
+            process.exit(1)
+        } finally {
+            logStream.flush()
+            logStream.close()
+        }
+        process.exit(0)
+    }
+}

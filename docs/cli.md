@@ -20,7 +20,7 @@ The last command illustrates paths for your own configured project. The ready to
 
 | Command or option | Contract |
 | --- | --- |
-| `--version` | Print `KofMut <VERSION>` and return 0; current source is `0.4.0` |
+| `--version` | Print `KofMut <VERSION>` and return 0; current source is `0.5.0` |
 | No arguments, `--help` or `-h` | Print usage and return 0; not an evaluation |
 | `run` | Evaluate explicit production scope using the project's configured commands |
 | `--project PATH` | Required; project root, resolved canonically from caller cwd |
@@ -110,8 +110,9 @@ Adapt paths and commands to your project. There are no implied defaults for requ
 | `maxParallelMutants` | Optional original JSON integer `1..4`; omitted or JSON `null` means `1` |
 | `fastJvmCommands` | Optional JSON boolean; omitted, JSON `null` or `false` leaves the inherited environment unchanged; `true` adds `-XX:TieredStopAtLevel=1` to `JAVA_TOOL_OPTIONS` of every project command, appended to an existing value and skipped when that value already sets `-XX:TieredStopAtLevel=` |
 | `warmTestCompiler` | Optional JSON boolean; omitted, JSON `null` or `false` runs every mutant through the configured commands; `true` lets a warm test compiler kill mutants, as described in [Warm test compiler](#warm-test-compiler) |
+| `mutantSchemata` | Optional JSON boolean; omitted, JSON `null` or `false` leaves mutant schemata off; `true` compiles all selected mutation sites once and runs covered mutants in persistent JVM workers with per-mutant classloader isolation, as described in [Mutant schemata](#mutant-schemata) |
 
-Numbers must retain integer form before typed decoding. Decimals (including `0.0` and `1.0`), exponentials such as `1e0`, strings, booleans, overflowing integers and incompatible types are invalid. Missing/null `budgetMs`, negative budgets and missing/null/nonpositive `commandTimeoutMs` return 2 before project commands or changes to inputs. The optional null exception applies only to `maxParallelMutants`, `fastJvmCommands` and `warmTestCompiler`; any `fastJvmCommands` or `warmTestCompiler` value other than a JSON boolean or `null` also returns 2. Configuration and report both remain `schemaVersion: 1`.
+Numbers must retain integer form before typed decoding. Decimals (including `0.0` and `1.0`), exponentials such as `1e0`, strings, booleans, overflowing integers and incompatible types are invalid. Missing/null `budgetMs`, negative budgets and missing/null/nonpositive `commandTimeoutMs` return 2 before project commands or changes to inputs. The optional null exception applies only to `maxParallelMutants`, `fastJvmCommands`, `warmTestCompiler` and `mutantSchemata`; any value other than a JSON boolean or `null` for `fastJvmCommands`, `warmTestCompiler` or `mutantSchemata` also returns 2. Configuration and report both remain `schemaVersion: 1`.
 
 Commands run as argv with sandbox cwd, inherited environment and closed stdin. KofMut does not insert a target or join arguments into a shell command. Declare every script and dependency needed inside the copy in `inputs`, including new untracked sources and imports. Commands must check and test the selected scope. The JVM is KofMut's runtime; the evaluated project uses the target selected by its own commands.
 
@@ -133,6 +134,25 @@ Two differences from the configured commands affect only `Killed`:
 2. All test files run in one JVM, while `kof test` starts one per test file. A mutant that leaves state in memory can make a later test file fail and be `Killed` where separate files would let it survive.
 
 Compare the mutant states with and without the option before relying on it.
+
+### Mutant schemata
+
+`mutantSchemata: true` compiles all selected mutation sites of a run into a single instrumented JVM test build guarded by `kofmut_schemata.KofMutSwitch`, avoiding per-mutant compilation. After the official baseline passes and candidates are selected, KofMut checks that there is exactly one `testRoots` item and inspects every `.kf`, `.kof` and `.ptkf` test file AST for top-level zero-parameter `void` lifecycle hooks (`beforeAll`, `afterAll`, `setup`, `beforeEach`, `teardown`, `afterEach`). When any hook is declared, schemata is refused explicitly because compiling all test files together would merge or collide lifecycle hooks.
+
+When eligible, KofMut rewrites candidate expressions through the official Kof lexer and parser. Maximal unparenthesized `&&` and `||` chains use a flat chain-root rewrite that preserves exact Kof raw-token precedence (`&&` higher than `||`) in every mutated branch while keeping `KofMutSwitch.is(id)` as every `IfExpr` condition. A short-lived `setsid` compiler process (`-Xmx768m` unless `JAVA_TOOL_OPTIONS` already sets `-Xmx`, `-XX:MaxHeapSize=` or `-XX:MaxRAMPercentage=`) compiles the instrumented build, iteratively excluding sites implicated by compilation `ERROR` diagnostics, then exits to release compiler memory.
+
+Next, a persistent `setsid` worker runs Pass 0 (unmutated, recording per-test coverage) and requires zero failures with the exact baseline test count. stdout then emits exactly one line: `mutantSchemata=ready` or `mutantSchemata=disabled: <reason>`. When both `mutantSchemata: true` and `warmTestCompiler: true` are configured, `mutantSchemata` runs first; if it prints `mutantSchemata=ready`, `warmTestCompiler` is not launched and prints no status line. If `mutantSchemata` is disabled during preparation or Pass 0, execution falls back to `warmTestCompiler` (when enabled) or the official commands.
+
+During mutant evaluation, a demand-scaled pool of up to `maxParallelMutants` persistent workers (`-Xmx512m` unless `JAVA_TOOL_OPTIONS` already sets a heap limit) runs only the covering tests with fail-fast execution. Each mutant executes inside a fresh `URLClassLoader` (`freshcl`) that is closed afterward, so `<clinit>` initializers rerun under the active mutant ID and static state cannot leak between mutants. Workers redirect `System.out` and `System.err` to their log files and exchange `@@KM@@ ` framed protocol messages over the original stdout pipe. Each mutant run is bounded by the smaller of `commandTimeoutMs` and `5000 + 5 *` Pass 0 duration in milliseconds (and remaining `budgetMs`). A timeout retires and respawns the worker without permanently retiring the slot; two consecutive non-timeout crashes retire the slot and fall back cleanly once all slots retire.
+
+Only `Killed` (phase `test`) comes from mutant schemata; its `evidence` includes the fail-fast count, baseline total, failing human test name, `mutant schemata` and the worker log path. Survivors, zero-coverage sites, compile-excluded sites, timeouts and worker errors always fall back to `checkCommand` and `testCommand` on a fresh sandbox copy. `timings.tsv` gains a `schemata` setup row and the `schemataCompileMs`, `schemataPass0Ms` and `schemataTestMs` columns when `mutantSchemata` is requested.
+
+Two differences from the configured commands affect only `Killed`:
+
+1. `checkCommand` does not run for a mutant killed this way. A mutant that fails the schemata tests and would also be rejected by `checkCommand` in another file no test imports (or by a custom rule in a wrapper) can be `Killed` instead of discarded.
+2. All test files compile into one program (`compileForTestsSources`). Each mutant still gets a fresh `URLClassLoader`, isolating static state across mutants, though multiple test files run inside one loader per mutant.
+
+Compare mutant states with and without the option before relying on it.
 
 ## Select scope and inputs
 

@@ -32,6 +32,9 @@ class PhaseTimings {
     Long? remove = null
     Long? warmCompile = null
     Long? warmTest = null
+    Long? schemataCompile = null
+    Long? schemataPass0 = null
+    Long? schemataTest = null
     Long total = 0
 }
 
@@ -40,9 +43,10 @@ String millisecondsCell(Long? nanos) {
     return "" + (nanos / 1000000)
 }
 
-String timingRow(String index, PhaseTimings timings, Bool warmColumns) {
+String timingRow(String index, PhaseTimings timings, Bool warmColumns, Bool schemataColumns) {
     var row = index + "\t" + millisecondsCell(timings.lockWait) + "\t" + millisecondsCell(timings.prepare) + "\t" + millisecondsCell(timings.validate) + "\t" + millisecondsCell(timings.check) + "\t" + millisecondsCell(timings.checkRelease) + "\t" + millisecondsCell(timings.test) + "\t" + millisecondsCell(timings.testRelease) + "\t" + millisecondsCell(timings.remove) + "\t" + millisecondsCell(timings.total)
     if (warmColumns) { row = row + "\t" + millisecondsCell(timings.warmCompile) + "\t" + millisecondsCell(timings.warmTest) }
+    if (schemataColumns) { row = row + "\t" + millisecondsCell(timings.schemataCompile) + "\t" + millisecondsCell(timings.schemataPass0) + "\t" + millisecondsCell(timings.schemataTest) }
     return row + "\n"
 }
 
@@ -64,9 +68,13 @@ class MutationRun {
     Int maxParallelMutants = 1
     Bool fastJvm = false
     Bool warmRequested = false
+    Bool schemataRequested = false
     WarmTestCompiler? warm = null
+    SchemataRunner? schemata = null
+    String analysisDir = ""
     RunResources resources = new RunResources()
     PhaseTimings baselineTimings = new PhaseTimings()
+    PhaseTimings schemataTimings = new PhaseTimings()
     List<PhaseTimings> candidateTimings = listOf()
 
     constructor(RunOptions input, Long clock, String instant) { options = input; start = clock; startedAt = instant }
@@ -83,6 +91,7 @@ class MutationRun {
             maxParallelMutants = loaded.maxParallelMutants
             fastJvm = loaded.fastJvmCommands
             warmRequested = loaded.warmTestCompiler
+            schemataRequested = loaded.mutantSchemata
             canPublish = false
             canPublish = reportTargetAllowed(options, config)
             if (!canPublish) { throw "Report destination overlaps inputs" }
@@ -150,10 +159,12 @@ class MutationRun {
         try {
             var header = "index\tlockWaitMs\tprepareMs\tvalidateMs\tcheckMs\tcheckReleaseMs\ttestMs\ttestReleaseMs\tremoveMs\ttotalMs"
             if (warmRequested) { header = header + "\twarmCompileMs\twarmTestMs" }
-            var text = header + "\n" + timingRow("baseline", baselineTimings, warmRequested)
+            if (schemataRequested) { header = header + "\tschemataCompileMs\tschemataPass0Ms\tschemataTestMs" }
+            var text = header + "\n" + timingRow("baseline", baselineTimings, warmRequested, schemataRequested)
+            if (schemataRequested) { text = text + timingRow("schemata", schemataTimings, warmRequested, schemataRequested) }
             for (var index = 0; index < candidateTimings.size; index++) {
                 var timings = candidateTimings.get(index)
-                if (timings.evaluated) { text = text + timingRow("" + index, timings, warmRequested) }
+                if (timings.evaluated) { text = text + timingRow("" + index, timings, warmRequested, schemataRequested) }
             }
             var written = File(logs + "/timings.tsv").writeText(text)
         } catch (Exception unusableEvidenceDirectory) { }
@@ -161,8 +172,8 @@ class MutationRun {
 
     void evaluateSnapshot(RunConfig config, List<InputEntry> entries, String temporary) {
         if (!evaluateBaseline(config, entries, temporary + "/baseline")) { return }
-        if (warmRequested) { prepareWarmTestCompiler(config, entries, temporary) }
         var analysis = temporary + "/analysis"
+        analysisDir = analysis
         resources.prepare(entries, analysis)
         var candidates: List<MutantResult> = listOf()
         resources.acquire()
@@ -179,8 +190,13 @@ class MutationRun {
             }
         }
         } finally { resources.lock.unlock() }
+        if (schemataRequested) { prepareMutantSchemata(config, entries, candidates, temporary) }
+        if (warmRequested && schemata == null) { prepareWarmTestCompiler(config, entries, temporary) }
         try { evaluateCandidates(candidates, config, entries, temporary) }
-        finally { closeWarmTestCompiler() }
+        finally {
+            closeMutantSchemata()
+            closeWarmTestCompiler()
+        }
         status = "complete"
         if (mutants.size == 0) { status = "no_mutants" }
         if (limitations.size > 0 || budgetExpired(start, config.budgetMs)) { status = "incomplete" }
@@ -241,20 +257,66 @@ class MutationRun {
         timings.evaluated = true
         var mutantStart = System.nanoTime()
         try {
-            var preparing = System.nanoTime()
-            resources.prepare(entries, variant)
-            timings.prepare = System.nanoTime() - preparing
-            try { result = evaluateCandidate(mutant, config, entries, variant, index, mutantStart, timings) }
-            finally {
-                var removing = System.nanoTime()
-                resources.removeVariant(variant)
-                timings.remove = System.nanoTime() - removing
+            var runner = schemata
+            if (runner != null) {
+                var earlyValidation = validateCandidateFromSnapshot(mutant, index, mutantStart, timings)
+                if (earlyValidation != null) {
+                    result = earlyValidation
+                } else {
+                    var kill = runner.attemptKill(mutant, start, config.budgetMs)
+                    if (kill != null) {
+                        timings.schemataTest = kill.nanos
+                        result = CandidateEvaluation(index, MutantResult(mutant.id, mutant.file, mutant.operator, mutant.original, mutant.replacement, mutant.location, "Killed", "test", elapsedMs(mutantStart), kill.evidence), null, "")
+                    } else {
+                        var preparing = System.nanoTime()
+                        resources.prepare(entries, variant)
+                        timings.prepare = System.nanoTime() - preparing
+                        try { result = evaluateCandidate(mutant, config, entries, variant, index, mutantStart, timings) }
+                        finally {
+                            var removing = System.nanoTime()
+                            resources.removeVariant(variant)
+                            timings.remove = System.nanoTime() - removing
+                        }
+                    }
+                }
+            } else {
+                var preparing = System.nanoTime()
+                resources.prepare(entries, variant)
+                timings.prepare = System.nanoTime() - preparing
+                try { result = evaluateCandidate(mutant, config, entries, variant, index, mutantStart, timings) }
+                finally {
+                    var removing = System.nanoTime()
+                    resources.removeVariant(variant)
+                    timings.remove = System.nanoTime() - removing
+                }
             }
         } catch (Exception error) { result = candidateFailure(mutant, index, "parse", mutantStart, error.toString()) }
         timings.lockWait = resources.takeLockWaitNanos()
         timings.total = System.nanoTime() - mutantStart
         completed.send(result)
         return result
+    }
+
+    CandidateEvaluation? validateCandidateFromSnapshot(MutantResult mutant, Int index, Long mutantStart, PhaseTimings timings) {
+        var validating = System.nanoTime()
+        resources.acquire()
+        try {
+            resources.requireActive()
+            var original = readRequired(analysisDir + "/" + mutant.file)
+            var location = mutant.location
+            if (location.offset < 0 || location.length != mutant.original.length() || location.offset + location.length > original.length() || original.substring(location.offset, location.offset + location.length) != mutant.original) { throw "Mutation token does not match snapshot" }
+            var changed = original.substring(0, location.offset) + mutant.replacement + original.substring(location.offset + location.length)
+            var validation = validateVariantTokens(original, changed, mutant.file, location.offset, location.length, mutant.original, mutant.replacement)
+            if (!validation.accepted) {
+                var parseLog = logs + "/" + index + "-parse.log"
+                if (!File(parseLog).writeText(validation.evidence + "\n")) { throw "Cannot write frontend evidence" }
+                return CandidateEvaluation(index, null, DiscardedCandidate(mutant.id, mutant.file, mutant.operator, mutant.original, mutant.replacement, mutant.location, "parse", elapsedMs(mutantStart), validation.evidence + "; log: " + parseLog), "")
+            }
+            return null
+        } finally {
+            resources.lock.unlock()
+            timings.validate = System.nanoTime() - validating
+        }
     }
 
     CandidateEvaluation evaluateCandidate(MutantResult mutant, RunConfig config, List<InputEntry> entries, String variant, Int index, Long mutantStart, PhaseTimings timings) {
@@ -328,6 +390,34 @@ class MutationRun {
             resources.requireActive()
             if (!File(variant + "/" + file).writeText(changed)) { throw "Cannot write variant" }
         } finally { resources.lock.unlock() }
+    }
+
+    void prepareMutantSchemata(RunConfig config, List<InputEntry> entries, List<MutantResult> candidates, String temporary) {
+        var expectedTests = 0
+        var executed = baseline.test.executedTests
+        if (executed != null) { expectedTests = executed }
+        var setupStart = System.nanoTime()
+        var reason = ""
+        try {
+            var prepared = prepareSchemataRunner(config, entries, scope, candidates, expectedTests, maxParallelMutants, temporary, logs, start, resources)
+            schemataTimings.schemataCompile = prepared.compileNanos
+            schemataTimings.schemataPass0 = prepared.pass0Nanos
+            schemataTimings.total = System.nanoTime() - setupStart
+            reason = prepared.reason
+            var runner = prepared.runner
+            if (runner != null) { schemata = runner }
+        } catch (Exception error) {
+            schemataTimings.total = System.nanoTime() - setupStart
+            if (!resources.fallbackAllowed()) { throw error.toString() }
+            reason = "preparation failed: " + error.toString()
+        }
+        if (reason == "") { println("mutantSchemata=ready") } else { println("mutantSchemata=disabled: " + singleLine(reason)) }
+        System.out.flush()
+    }
+
+    void closeMutantSchemata() {
+        var runner = schemata
+        if (runner != null) { runner.close() }
     }
 
     void prepareWarmTestCompiler(RunConfig config, List<InputEntry> entries, String temporary) {

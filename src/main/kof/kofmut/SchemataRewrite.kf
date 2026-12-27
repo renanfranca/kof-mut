@@ -1,0 +1,999 @@
+package kofmut
+
+import java.nio.file.Files
+import java.nio.file.Path
+import dev.kof.compiler.AstNode
+import dev.kof.compiler.ArrayAccessExpr
+import dev.kof.compiler.AssertStmt
+import dev.kof.compiler.AssignmentExpr
+import dev.kof.compiler.BinaryExpr
+import dev.kof.compiler.BlockStmt
+import dev.kof.compiler.BreakStmt
+import dev.kof.compiler.CatchClause
+import dev.kof.compiler.ClassDeclarationNode
+import dev.kof.compiler.CompilationUnitNode
+import dev.kof.compiler.ConstructorDeclarationNode
+import dev.kof.compiler.ContinueStmt
+import dev.kof.compiler.Diagnostic
+import dev.kof.compiler.DiagnosticCollector
+import dev.kof.compiler.DoWhileStmt
+import dev.kof.compiler.EnumDeclarationNode
+import dev.kof.compiler.ExpressionStmt
+import dev.kof.compiler.FieldAccessExpr
+import dev.kof.compiler.FieldDeclarationNode
+import dev.kof.compiler.ForInStmt
+import dev.kof.compiler.ForStmt
+import dev.kof.compiler.FormalParameterNode
+import dev.kof.compiler.FunctionDeclarationNode
+import dev.kof.compiler.IdentifierExpr
+import dev.kof.compiler.IfExpr
+import dev.kof.compiler.IfStmt
+import dev.kof.compiler.LambdaExpr
+import dev.kof.compiler.LiteralExpr
+import dev.kof.compiler.MethodCallExpr
+import dev.kof.compiler.MethodDeclarationNode
+import dev.kof.compiler.NewArrayExpr
+import dev.kof.compiler.NewExpr
+import dev.kof.compiler.ReturnStmt
+import dev.kof.compiler.SwitchCase
+import dev.kof.compiler.SwitchExpr
+import dev.kof.compiler.SwitchExprCase
+import dev.kof.compiler.SwitchStmt
+import dev.kof.compiler.ThrowStmt
+import dev.kof.compiler.Token
+import dev.kof.compiler.TryStmt
+import dev.kof.compiler.UnaryExpr
+import dev.kof.compiler.VarDeclStmt
+import dev.kof.compiler.WhileStmt
+import dev.kof.compiler.parser.Lexer
+import dev.kof.compiler.parser.Parser
+
+record SchemataSite(Int switchId, String id, String file, String operator, String original, String replacement, Int line, Int column, Int offset, Int length, Int exprStart, Int exprEnd)
+record SchemataFileResult(String file, String rewritten, List<SchemataSite> sites, Int nextId, List<String> errors)
+record SchemataReplacement(Int start, Int end, String text)
+record SchemataSpan(Int start, Int end, Bool text)
+
+Bool isLogicalOperator(String op) { return op == "&&" || op == "||" }
+
+String schemataSwitchSource(Int maxId) {
+    var size = maxId + 1
+    if (size < 1) { size = 1 }
+    return "package kofmut_schemata\n\nclass KofMutSwitch {\n    static Int active = 0\n    static Bool recording = false\n    static Bool[] hits = new Bool[" + size + "]\n\n    static Bool is(Int id) {\n        if (recording && id >= 0 && id < hits.length) { hits[id] = true }\n        return active == id\n    }\n\n    static Bool boolLit(Int id, Bool orig) {\n        if (is(id)) { return !orig }\n        return orig\n    }\n}\n"
+}
+
+class SchemataCollector {
+    String source
+    String file
+    List<Token> tokens
+    Int nextId
+    List<String> excludedIds
+    List<SchemataSite> sites = listOf()
+    List<SchemataReplacement> replacements = listOf()
+    List<TextBinding> bindings = listOf()
+    List<TextBinding> fieldBindings = listOf()
+    Map<Int, SchemataSite> binarySiteByNodeStart = mapOf()
+    List<Int> binarySiteKeys = listOf()
+
+    constructor(String text, String path, List<Token> sourceTokens, Int startId, List<String> excluded) {
+        source = text
+        file = path
+        tokens = sourceTokens
+        nextId = startId
+        excludedIds = excluded
+    }
+
+    Bool excluded(String mutantId) { return excludedIds.contains(mutantId) }
+
+    Token? tokenAt(Int offset) {
+        var i = 0
+        while (i < tokens.size) {
+            var token = tokens.get(i)
+            if (token.offset() == offset) { return token }
+            i++
+        }
+        return null
+    }
+
+    Token? tokenBefore(Int offset) {
+        var i = tokens.size - 1
+        while (i >= 0) {
+            var token = tokens.get(i)
+            if (token.offset() < offset) { return token }
+            i--
+        }
+        return null
+    }
+
+    Int tokenIndexAt(Int offset) {
+        var i = 0
+        while (i < tokens.size) {
+            if (tokens.get(i).offset() == offset) { return i }
+            i++
+        }
+        return -1
+    }
+
+    Int tokenIndexBefore(Int offset) {
+        var i = tokens.size - 1
+        while (i >= 0) {
+            if (tokens.get(i).offset() < offset) { return i }
+            i--
+        }
+        return -1
+    }
+
+    Int expandLeftGroupingParens(Int start, Int end, Int beforeOffset) {
+        var curStart = start
+        var curEnd = end
+        var expanding = true
+        while (expanding) {
+            var before = tokenBefore(curStart)
+            var after = tokenAt(curEnd)
+            if (before != null && after != null && before.type().toString() == "LPAREN" && after.type().toString() == "RPAREN" && after.offset() < beforeOffset) {
+                var beforeParen = tokenBefore(before.offset())
+                if (beforeParen != null && beforeParen.type().toString() == "IDENTIFIER") {
+                    expanding = false
+                } else {
+                    curStart = before.offset()
+                    curEnd = after.offset() + after.length()
+                }
+            } else {
+                expanding = false
+            }
+        }
+        return curStart
+    }
+
+    Int expandRightGroupingParens(Int start, Int end, Int afterOffset) {
+        var curStart = start
+        var curEnd = end
+        var expanding = true
+        while (expanding) {
+            var before = tokenBefore(curStart)
+            var after = tokenAt(curEnd)
+            if (before != null && after != null && before.type().toString() == "LPAREN" && after.type().toString() == "RPAREN" && before.offset() >= afterOffset) {
+                var beforeParen = tokenBefore(before.offset())
+                if (beforeParen != null && beforeParen.type().toString() == "IDENTIFIER") {
+                    expanding = false
+                } else {
+                    curStart = before.offset()
+                    curEnd = after.offset() + after.length()
+                }
+            } else {
+                expanding = false
+            }
+        }
+        return curEnd
+    }
+
+    Bool leftChildParenthesized(Int leftStart, Int leftEnd, Int opOffset) {
+        var before = tokenBefore(leftStart)
+        var after = tokenAt(leftEnd)
+        if (before != null && after != null) {
+            if (before.type().toString() != "LPAREN" || after.type().toString() != "RPAREN") { return false }
+            if (after.offset() >= opOffset) { return false }
+            var beforeParen = tokenBefore(before.offset())
+            if (beforeParen != null && beforeParen.type().toString() == "IDENTIFIER") { return false }
+            return true
+        }
+        return false
+    }
+
+    Bool rightChildParenthesized(Int rightStart, Int rightEnd, Int opEnd) {
+        var before = tokenBefore(rightStart)
+        var after = tokenAt(rightEnd)
+        if (before != null && after != null) {
+            if (before.type().toString() != "LPAREN" || after.type().toString() != "RPAREN") { return false }
+            if (before.offset() < opEnd) { return false }
+            var beforeParen = tokenBefore(before.offset())
+            if (beforeParen != null && beforeParen.type().toString() == "IDENTIFIER") { return false }
+            return true
+        }
+        return false
+    }
+
+    Int arrayEnd(Int from) {
+        var depth = 0
+        var opened = false
+        var end = -1
+        var i = 0
+        while (i < tokens.size) {
+            var token = tokens.get(i)
+            if (token.offset() >= from) {
+                if (token.type().toString() == "LBRACKET") { depth++; opened = true }
+                if (token.type().toString() == "RBRACKET") {
+                    depth--
+                    if (opened && depth == 0) {
+                        end = token.offset() + token.length()
+                        if (i + 1 >= tokens.size || tokens.get(i + 1).type().toString() != "LBRACKET") { return end }
+                    }
+                }
+            }
+            i++
+        }
+        return end
+    }
+
+    Bool knownFieldText(String name) {
+        var i = fieldBindings.size - 1
+        while (i >= 0) {
+            var binding = fieldBindings.get(i)
+            if (binding.name == name) { return binding.text }
+            i--
+        }
+        return false
+    }
+
+    Bool knownText(String name) {
+        var i = bindings.size - 1
+        while (i >= 0) {
+            var binding = bindings.get(i)
+            if (binding.name == name) { return binding.text }
+            i--
+        }
+        return false
+    }
+
+    void trimBindings(Int start) { while (bindings.size > start) { bindings.remove(bindings.size - 1) } }
+
+    SchemataSpan? callExtent(Int after, String name, SchemataSpan? receiver) {
+        var end = tokenBefore(after)
+        if (end == null) { return null }
+        if (end.type().toString() == "RPAREN") {
+            var depth = 0
+            var i = tokens.size - 1
+            while (i >= 0) {
+                var token = tokens.get(i)
+                if (token.offset() <= end.offset()) {
+                    if (token.type().toString() == "RPAREN") { depth++ }
+                    if (token.type().toString() == "LPAREN") {
+                        depth--
+                        if (depth == 0) {
+                            if (receiver != null) { return SchemataSpan(receiver.start, end.offset() + end.length(), false) }
+                            var j = i - 1
+                            while (j >= 0) {
+                                var callee = tokens.get(j)
+                                if (callee.value() == name && callee.type().toString() == "IDENTIFIER") { return SchemataSpan(callee.offset(), end.offset() + end.length(), false) }
+                                j--
+                            }
+                            return null
+                        }
+                    }
+                }
+                i--
+            }
+        }
+        return null
+    }
+
+    Token? singleOperatorToken(Int leftEnd, Int rightStart, String op) {
+        var matches: List<Token> = listOf()
+        var i = 0
+        while (i < tokens.size) {
+            var token = tokens.get(i)
+            if (token.offset() >= leftEnd && token.offset() < rightStart && token.value() == op) { matches.add(token) }
+            i++
+        }
+        if (matches.size == 1) { return matches.get(0) }
+        return null
+    }
+
+    String applyLocalReplacements(Int rangeStart, Int rangeEnd, List<SchemataReplacement> edits) {
+        var relevant: List<SchemataReplacement> = listOf()
+        for (var edit in edits) {
+            if (edit.start >= rangeStart && edit.end <= rangeEnd) { relevant.add(edit) }
+        }
+        var sorted = relevant.sorted((a: SchemataReplacement, b: SchemataReplacement) -> b.start - a.start)
+        var text = source.substring(rangeStart, rangeEnd)
+        for (var edit in sorted) {
+            var relStart = edit.start - rangeStart
+            var relEnd = edit.end - rangeStart
+            text = text.substring(0, relStart) + edit.text + text.substring(relEnd)
+        }
+        return text
+    }
+
+    SchemataSpan? measureAndCollect(AstNode? node, Bool insideLogicalRoot, List<SchemataReplacement> sink) {
+        if (node == null) { return null }
+        if (node instanceof CompilationUnitNode) {
+            var unit = node as CompilationUnitNode
+            var i = 0
+            while (i < unit.declarations().size()) {
+                measureAndCollect(unit.declarations().get(i) as AstNode, false, sink)
+                i++
+            }
+            return null
+        }
+        if (node instanceof FunctionDeclarationNode) {
+            var function = node as FunctionDeclarationNode
+            var bindingStart = bindings.size
+            var parameterIndex = 0
+            while (parameterIndex < function.parameters().size()) {
+                var parameter = function.parameters().get(parameterIndex) as FormalParameterNode
+                measureAndCollect(parameter.defaultExpression(), false, sink)
+                bindings.add(TextBinding(parameter.name(), parameter.type() == "String"))
+                parameterIndex++
+            }
+            var i = 0
+            while (i < function.body().size()) {
+                measureAndCollect(function.body().get(i) as AstNode, false, sink)
+                i++
+            }
+            trimBindings(bindingStart)
+            return null
+        }
+        if (node instanceof ClassDeclarationNode) {
+            var declaration = node as ClassDeclarationNode
+            var outerFields = fieldBindings
+            fieldBindings = listOf()
+            var bindingStart = bindings.size
+            var seed = 0
+            while (seed < declaration.members().size()) {
+                var member = declaration.members().get(seed) as AstNode
+                if (member instanceof FieldDeclarationNode) {
+                    var field = member as FieldDeclarationNode
+                    bindings.add(TextBinding(field.name(), field.type() == "String"))
+                    fieldBindings.add(TextBinding(field.name(), field.type() == "String"))
+                }
+                seed++
+            }
+            var i = 0
+            while (i < declaration.members().size()) {
+                measureAndCollect(declaration.members().get(i) as AstNode, false, sink)
+                i++
+            }
+            trimBindings(bindingStart)
+            fieldBindings = outerFields
+            return null
+        }
+        if (node instanceof EnumDeclarationNode) { return null }
+        if (node instanceof MethodDeclarationNode) {
+            var declaration = node as MethodDeclarationNode
+            var bindingStart = bindings.size
+            var parameterIndex = 0
+            while (parameterIndex < declaration.parameters().size()) {
+                var parameter = declaration.parameters().get(parameterIndex) as FormalParameterNode
+                measureAndCollect(parameter.defaultExpression(), false, sink)
+                bindings.add(TextBinding(parameter.name(), parameter.type() == "String"))
+                parameterIndex++
+            }
+            var i = 0
+            while (i < declaration.body().size()) {
+                measureAndCollect(declaration.body().get(i) as AstNode, false, sink)
+                i++
+            }
+            trimBindings(bindingStart)
+            return null
+        }
+        if (node instanceof ConstructorDeclarationNode) {
+            var declaration = node as ConstructorDeclarationNode
+            var bindingStart = bindings.size
+            var parameterIndex = 0
+            while (parameterIndex < declaration.parameters().size()) {
+                var parameter = declaration.parameters().get(parameterIndex) as FormalParameterNode
+                measureAndCollect(parameter.defaultExpression(), false, sink)
+                bindings.add(TextBinding(parameter.name(), parameter.type() == "String"))
+                parameterIndex++
+            }
+            var i = 0
+            while (i < declaration.body().size()) {
+                measureAndCollect(declaration.body().get(i) as AstNode, false, sink)
+                i++
+            }
+            trimBindings(bindingStart)
+            return null
+        }
+        if (node instanceof FieldDeclarationNode) {
+            var declaration = node as FieldDeclarationNode
+            var extent = measureAndCollect(declaration.initializer(), false, sink)
+            var text = declaration.type() == "String"
+            if (extent != null && extent.text) { text = true }
+            bindings.add(TextBinding(declaration.name(), text))
+            fieldBindings.add(TextBinding(declaration.name(), text))
+            return extent
+        }
+        if (node instanceof VarDeclStmt) {
+            var declaration = node as VarDeclStmt
+            var extent = measureAndCollect(declaration.initializer(), false, sink)
+            var text = declaration.type() == "String"
+            if (extent != null && extent.text) { text = true }
+            bindings.add(TextBinding(declaration.name(), text))
+            return extent
+        }
+        if (node instanceof LambdaExpr) {
+            var expression = node as LambdaExpr
+            var bindingStart = bindings.size
+            var parameterIndex = 0
+            while (parameterIndex < expression.parameters().size()) {
+                var parameter = expression.parameters().get(parameterIndex) as FormalParameterNode
+                measureAndCollect(parameter.defaultExpression(), false, sink)
+                bindings.add(TextBinding(parameter.name(), parameter.type() == "String"))
+                parameterIndex++
+            }
+            var i = 0
+            while (i < expression.body().size()) {
+                measureAndCollect(expression.body().get(i) as AstNode, false, sink)
+                i++
+            }
+            trimBindings(bindingStart)
+            return null
+        }
+        if (node instanceof MethodCallExpr) {
+            var expression = node as MethodCallExpr
+            var receiver = measureAndCollect(expression.receiver(), false, sink)
+            var i = 0
+            while (i < expression.arguments().size()) {
+                measureAndCollect(expression.arguments().get(i) as AstNode, false, sink)
+                i++
+            }
+            return callExtent(expression.position().offset(), expression.methodName(), receiver)
+        }
+        if (node instanceof IfStmt) {
+            var form = node as IfStmt
+            measureAndCollect(form.condition(), false, sink)
+            measureAndCollect(form.thenBranch(), false, sink)
+            measureAndCollect(form.elseBranch(), false, sink)
+            return null
+        }
+        if (node instanceof WhileStmt) {
+            var form = node as WhileStmt
+            measureAndCollect(form.condition(), false, sink)
+            measureAndCollect(form.body(), false, sink)
+            return null
+        }
+        if (node instanceof DoWhileStmt) {
+            var form = node as DoWhileStmt
+            measureAndCollect(form.body(), false, sink)
+            measureAndCollect(form.condition(), false, sink)
+            return null
+        }
+        if (node instanceof ForStmt) {
+            var bindingStart = bindings.size
+            var form = node as ForStmt
+            measureAndCollect(form.init(), false, sink)
+            measureAndCollect(form.condition(), false, sink)
+            measureAndCollect(form.update(), false, sink)
+            measureAndCollect(form.body(), false, sink)
+            trimBindings(bindingStart)
+            return null
+        }
+        if (node instanceof ForInStmt) {
+            var bindingStart = bindings.size
+            var form = node as ForInStmt
+            measureAndCollect(form.collection(), false, sink)
+            bindings.add(TextBinding(form.varName(), false))
+            measureAndCollect(form.body(), false, sink)
+            trimBindings(bindingStart)
+            return null
+        }
+        if (node instanceof SwitchStmt) {
+            var form = node as SwitchStmt
+            measureAndCollect(form.expression(), false, sink)
+            var i0 = 0
+            while (i0 < form.cases().size()) {
+                measureAndCollect(form.cases().get(i0) as AstNode, false, sink)
+                i0++
+            }
+            var i1 = 0
+            while (i1 < form.defaultBody().size()) {
+                measureAndCollect(form.defaultBody().get(i1) as AstNode, false, sink)
+                i1++
+            }
+            return null
+        }
+        if (node instanceof SwitchCase) {
+            var form = node as SwitchCase
+            measureAndCollect(form.value(), false, sink)
+            var i0 = 0
+            while (i0 < form.body().size()) {
+                measureAndCollect(form.body().get(i0) as AstNode, false, sink)
+                i0++
+            }
+            return null
+        }
+        if (node instanceof TryStmt) {
+            var form = node as TryStmt
+            var i0 = 0
+            while (i0 < form.tryBody().size()) {
+                measureAndCollect(form.tryBody().get(i0) as AstNode, false, sink)
+                i0++
+            }
+            var i1 = 0
+            while (i1 < form.catchClauses().size()) {
+                measureAndCollect(form.catchClauses().get(i1) as AstNode, false, sink)
+                i1++
+            }
+            var i2 = 0
+            while (i2 < form.finallyBody().size()) {
+                measureAndCollect(form.finallyBody().get(i2) as AstNode, false, sink)
+                i2++
+            }
+            return null
+        }
+        if (node instanceof CatchClause) {
+            var bindingStart = bindings.size
+            var form = node as CatchClause
+            bindings.add(TextBinding(form.exceptionName(), form.exceptionType() == "String"))
+            var i0 = 0
+            while (i0 < form.body().size()) {
+                measureAndCollect(form.body().get(i0) as AstNode, false, sink)
+                i0++
+            }
+            trimBindings(bindingStart)
+            return null
+        }
+        if (node instanceof BlockStmt) {
+            var bindingStart = bindings.size
+            var form = node as BlockStmt
+            var i0 = 0
+            while (i0 < form.statements().size()) {
+                measureAndCollect(form.statements().get(i0) as AstNode, false, sink)
+                i0++
+            }
+            trimBindings(bindingStart)
+            return null
+        }
+        if (node instanceof ExpressionStmt) { return measureAndCollect((node as ExpressionStmt).expression(), false, sink) }
+        if (node instanceof ThrowStmt) { return measureAndCollect((node as ThrowStmt).expression(), false, sink) }
+        if (node instanceof AssertStmt) { return measureAndCollect((node as AssertStmt).condition(), false, sink) }
+        if (node instanceof BreakStmt || node instanceof ContinueStmt) { return null }
+        if (node instanceof AssignmentExpr) {
+            var expression = node as AssignmentExpr
+            var left = measureAndCollect(expression.target(), false, sink)
+            var right = measureAndCollect(expression.value(), false, sink)
+            if (left != null && right != null) { return SchemataSpan(left.start, right.end, false) }
+            return null
+        }
+        if (node instanceof UnaryExpr) {
+            var expression = node as UnaryExpr
+            var operand = measureAndCollect(expression.operand(), false, sink)
+            if (operand != null) {
+                var start = operand.start
+                var end = operand.end
+                if (expression.prefix()) {
+                    var expanding = true
+                    while (expanding) {
+                        var before = tokenBefore(start)
+                        var after = tokenAt(end)
+                        if (before != null && after != null && before.type().toString() == "LPAREN" && after.type().toString() == "RPAREN") {
+                            var beforeParen = tokenBefore(before.offset())
+                            if (beforeParen != null && beforeParen.type().toString() == "IDENTIFIER") {
+                                expanding = false
+                            } else {
+                                start = before.offset()
+                                end = after.offset() + after.length()
+                            }
+                        } else {
+                            expanding = false
+                        }
+                    }
+                    var token = tokenBefore(start)
+                    if (token != null && token.value() == expression.operator()) { start = token.offset() }
+                } else {
+                    var token = tokenAt(end)
+                    if (token != null && token.value() == expression.operator()) { end = token.offset() + token.length() }
+                }
+                return SchemataSpan(start, end, false)
+            }
+            return null
+        }
+        if (node instanceof ArrayAccessExpr) {
+            var expression = node as ArrayAccessExpr
+            var receiver = measureAndCollect(expression.receiver(), false, sink)
+            measureAndCollect(expression.index(), false, sink)
+            var end = arrayEnd(expression.position().offset())
+            if (receiver != null && end >= 0) { return SchemataSpan(receiver.start, end, false) }
+            return null
+        }
+        if (node instanceof NewArrayExpr) {
+            var expression = node as NewArrayExpr
+            measureAndCollect(expression.size(), false, sink)
+            var i = 0
+            while (i < expression.moreDims().size()) { measureAndCollect(expression.moreDims().get(i) as AstNode, false, sink); i++ }
+            var end = arrayEnd(expression.position().offset())
+            if (end >= 0) { return SchemataSpan(expression.position().offset(), end, false) }
+            return null
+        }
+        if (node instanceof IfExpr) {
+            var expression = node as IfExpr
+            var condition = measureAndCollect(expression.condition(), false, sink)
+            var yes = measureAndCollect(expression.thenExpr(), false, sink)
+            var no = measureAndCollect(expression.elseExpr(), false, sink)
+            if (condition != null && yes != null && no != null) { return SchemataSpan(condition.start, no.end, yes.text && no.text) }
+            return null
+        }
+        if (node instanceof SwitchExpr) {
+            var expression = node as SwitchExpr
+            var selector = measureAndCollect(expression.expression(), false, sink)
+            var i = 0
+            var text = true
+            while (i < expression.cases().size()) {
+                var clause = expression.cases().get(i) as SwitchExprCase
+                measureAndCollect(clause.value(), false, sink)
+                var body = measureAndCollect(clause.body(), false, sink)
+                if (body == null) { text = false }
+                if (body != null && !body.text) { text = false }
+                i++
+            }
+            var fallback = measureAndCollect(expression.defaultValue(), false, sink)
+            if (selector != null && fallback != null) { return SchemataSpan(selector.start, fallback.end, text && fallback.text) }
+            return null
+        }
+        if (node instanceof FieldAccessExpr) {
+            var expression = node as FieldAccessExpr
+            var receiver = measureAndCollect(expression.receiver(), false, sink)
+            var text = false
+            var owner = expression.receiver()
+            if (owner instanceof IdentifierExpr) {
+                if ((owner as IdentifierExpr).name() == "this") { text = knownFieldText(expression.fieldName()) }
+            }
+            var field = tokenBefore(expression.position().offset())
+            if (receiver != null && field != null) { return SchemataSpan(receiver.start, field.offset() + field.length(), text) }
+            return null
+        }
+        if (node instanceof NewExpr) {
+            var expression = node as NewExpr
+            var i = 0
+            while (i < expression.arguments().size()) { measureAndCollect(expression.arguments().get(i) as AstNode, false, sink); i++ }
+            var startToken = tokenAt(expression.position().offset())
+            if (startToken != null) {
+                var depth = 0
+                var opened = false
+                i = 0
+                while (i < tokens.size) {
+                    var token = tokens.get(i)
+                    if (token.offset() >= startToken.offset()) {
+                        if (token.type().toString() == "LPAREN") { depth++; opened = true }
+                        if (token.type().toString() == "RPAREN") { depth-- }
+                        if (opened && depth == 0) { return SchemataSpan(startToken.offset(), token.offset() + token.length(), false) }
+                    }
+                    i++
+                }
+            }
+            return null
+        }
+        if (node instanceof ReturnStmt) {
+            return measureAndCollect((node as ReturnStmt).value(), false, sink)
+        }
+        if (node instanceof IdentifierExpr) {
+            var expression = node as IdentifierExpr
+            var token = tokenAt(expression.position().offset())
+            if (token != null) { return SchemataSpan(token.offset(), token.offset() + token.length(), knownText(expression.name())) }
+            return null
+        }
+        if (node instanceof LiteralExpr) {
+            var token = tokenBefore((node as LiteralExpr).position().offset())
+            if (token != null) {
+                if (token.type().toString() == "BOOLEAN_LITERAL") {
+                    var replacement = "true"
+                    if (token.value() == "true") { replacement = "false" }
+                    var mutantId = file + ":" + token.offset() + ":" + replacement
+                    if (!excluded(mutantId)) {
+                        var id = nextId
+                        nextId++
+                        sites.add(SchemataSite(id, mutantId, file, "boolean", token.value(), replacement, token.line(), token.column(), token.offset(), token.length(), token.offset(), token.offset() + token.length()))
+                        sink.add(SchemataReplacement(token.offset(), token.offset() + token.length(), "KofMutSwitch.boolLit(" + id + ", " + token.value() + ")"))
+                    }
+                }
+                return SchemataSpan(token.offset(), token.offset() + token.length(), token.type().toString() == "STRING_LITERAL")
+            }
+            return null
+        }
+        if (node instanceof BinaryExpr) {
+            var expression = node as BinaryExpr
+            if (isLogicalOperator(expression.operator()) && !insideLogicalRoot) {
+                return rewriteLogicalChain(expression, sink)
+            }
+            var leftEdits: List<SchemataReplacement> = listOf()
+            var rightEdits: List<SchemataReplacement> = listOf()
+            var left = measureAndCollect(expression.left(), false, leftEdits)
+            var right = measureAndCollect(expression.right(), false, rightEdits)
+            if (left != null && right != null) {
+                var isText = expression.operator() == "+" && (left.text || right.text)
+                var replacement = replacementFor(expression.operator())
+                var opToken = singleOperatorToken(left.end, right.start, expression.operator())
+                if (replacement != "" && !isText && opToken != null) {
+                    var mutantId = file + ":" + opToken.offset() + ":" + replacement
+                    if (!excluded(mutantId)) {
+                        var id = nextId
+                        nextId++
+                        var exprStart = expandLeftGroupingParens(left.start, left.end, opToken.offset())
+                        var exprEnd = expandRightGroupingParens(right.start, right.end, opToken.offset() + opToken.length())
+                        sites.add(SchemataSite(id, mutantId, file, familyFor(expression.operator()), expression.operator(), replacement, opToken.line(), opToken.column(), opToken.offset(), opToken.length(), exprStart, exprEnd))
+                        var origLeft = source.substring(left.start, left.end)
+                        var origRight = source.substring(right.start, right.end)
+                        var rewLeft = applyLocalReplacements(left.start, left.end, leftEdits)
+                        var rewRight = applyLocalReplacements(right.start, right.end, rightEdits)
+                        var expr = "(if (KofMutSwitch.is(" + id + ")) ((" + origLeft + ") " + replacement + " (" + origRight + ")) else ((" + rewLeft + ") " + expression.operator() + " (" + rewRight + ")))"
+                        sink.add(SchemataReplacement(exprStart, exprEnd, expr))
+                        return SchemataSpan(exprStart, exprEnd, isText)
+                    }
+                }
+                for (var edit in leftEdits) { sink.add(edit) }
+                for (var edit in rightEdits) { sink.add(edit) }
+                return SchemataSpan(left.start, right.end, isText)
+            }
+            for (var edit in leftEdits) { sink.add(edit) }
+            for (var edit in rightEdits) { sink.add(edit) }
+            return null
+        }
+        return null
+    }
+
+    SchemataSpan? measureSpan(AstNode? node) {
+        if (node == null) { return null }
+        if (node instanceof BinaryExpr) {
+            var expression = node as BinaryExpr
+            var left = measureSpan(expression.left())
+            var right = measureSpan(expression.right())
+            if (left != null && right != null) { return SchemataSpan(left.start, right.end, expression.operator() == "+" && (left.text || right.text)) }
+            return null
+        }
+        var dummy: List<SchemataReplacement> = listOf()
+        var savedNextId = nextId
+        var savedSites = sites.size
+        var savedBindings = bindings.size
+        var span = measureAndCollect(node, false, dummy)
+        nextId = savedNextId
+        while (sites.size > savedSites) { sites.remove(sites.size - 1) }
+        trimBindings(savedBindings)
+        return span
+    }
+
+    void collectLogicalChain(AstNode node, List<AstNode> leaves, List<Token> opTokens) {
+        if (node instanceof BinaryExpr) {
+            var expr = node as BinaryExpr
+            if (isLogicalOperator(expr.operator())) {
+                var leftSpan = measureSpan(expr.left())
+                var rightSpan = measureSpan(expr.right())
+                if (leftSpan != null && rightSpan != null) {
+                    var opToken = singleOperatorToken(leftSpan.end, rightSpan.start, expr.operator())
+                    if (opToken != null) {
+                        var leftIsChain = (expr.left() instanceof BinaryExpr) && isLogicalOperator((expr.left() as BinaryExpr).operator()) && !leftChildParenthesized(leftSpan.start, leftSpan.end, opToken.offset())
+                        if (leftIsChain) { collectLogicalChain(expr.left(), leaves, opTokens) }
+                        else { leaves.add(expr.left()) }
+                        opTokens.add(opToken)
+                        var rightIsChain = (expr.right() instanceof BinaryExpr) && isLogicalOperator((expr.right() as BinaryExpr).operator()) && !rightChildParenthesized(rightSpan.start, rightSpan.end, opToken.offset() + opToken.length())
+                        if (rightIsChain) { collectLogicalChain(expr.right(), leaves, opTokens) }
+                        else { leaves.add(expr.right()) }
+                        return
+                    }
+                }
+            }
+        }
+        leaves.add(node)
+    }
+
+    SchemataSpan? rewriteLogicalChain(BinaryExpr root, List<SchemataReplacement> sink) {
+        var leaves: List<AstNode> = listOf()
+        var opTokens: List<Token> = listOf()
+        collectLogicalChain(root, leaves, opTokens)
+        if (leaves.size != opTokens.size + 1 || opTokens.size == 0) {
+            return null
+        }
+        var leafOrigs: List<String> = listOf()
+        var leafRews: List<String> = listOf()
+        var chainStart = -1
+        var chainEnd = -1
+        for (var i = 0; i < leaves.size; i++) {
+            var leafEdits: List<SchemataReplacement> = listOf()
+            var span = measureAndCollect(leaves.get(i), false, leafEdits)
+            if (span == null) { return null }
+            if (i == 0) { chainStart = expandLeftGroupingParens(span.start, span.end, opTokens.get(0).offset()) }
+            if (i == leaves.size - 1) {
+                var prevOp = opTokens.get(i - 1)
+                chainEnd = expandRightGroupingParens(span.start, span.end, prevOp.offset() + prevOp.length())
+            }
+            leafOrigs.add(source.substring(span.start, span.end))
+            leafRews.add(applyLocalReplacements(span.start, span.end, leafEdits))
+        }
+        var activeSites: List<SchemataSite> = listOf()
+        var activeOpIndices: List<Int> = listOf()
+        for (var k = 0; k < opTokens.size; k++) {
+            var tok = opTokens.get(k)
+            var repl = replacementFor(tok.value())
+            var mutantId = file + ":" + tok.offset() + ":" + repl
+            if (!excluded(mutantId)) {
+                var id = nextId
+                nextId++
+                var site = SchemataSite(id, mutantId, file, "logical", tok.value(), repl, tok.line(), tok.column(), tok.offset(), tok.length(), chainStart, chainEnd)
+                sites.add(site)
+                activeSites.add(site)
+                activeOpIndices.add(k)
+            }
+        }
+        var originalChain = "("
+        for (var i = 0; i < leaves.size; i++) {
+            if (i > 0) { originalChain = originalChain + " " + opTokens.get(i - 1).value() + " " }
+            originalChain = originalChain + "(" + leafRews.get(i) + ")"
+        }
+        originalChain = originalChain + ")"
+        if (activeSites.size == 0) {
+            if (originalChain != "(" + source.substring(chainStart, chainEnd) + ")") {
+                sink.add(SchemataReplacement(chainStart, chainEnd, originalChain))
+            }
+            return SchemataSpan(chainStart, chainEnd, false)
+        }
+        var expr = "("
+        for (var s = 0; s < activeSites.size; s++) {
+            var site = activeSites.get(s)
+            var flipIndex = activeOpIndices.get(s)
+            if (s > 0) { expr = expr + " else " }
+            expr = expr + "if (KofMutSwitch.is(" + site.switchId + ")) ("
+            for (var i = 0; i < leaves.size; i++) {
+                if (i > 0) {
+                    var op = opTokens.get(i - 1).value()
+                    if (i - 1 == flipIndex) { op = site.replacement }
+                    expr = expr + " " + op + " "
+                }
+                expr = expr + "(" + leafOrigs.get(i) + ")"
+            }
+            expr = expr + ")"
+        }
+        expr = expr + " else " + originalChain + ")"
+        sink.add(SchemataReplacement(chainStart, chainEnd, expr))
+        return SchemataSpan(chainStart, chainEnd, false)
+    }
+}
+
+String insertSchemataImport(String text, CompilationUnitNode unit, List<Token> tokens) {
+    var importLine = "import kofmut_schemata.KofMutSwitch"
+    var pkg = unit.packageName()
+    if (pkg == null || pkg == "") {
+        return importLine + "\n" + text
+    }
+    var insertAt = -1
+    var i = 0
+    while (i < tokens.size) {
+        if (tokens.get(i).value() == "package") {
+            var j = i + 1
+            while (j < tokens.size && tokens.get(j).line() == tokens.get(i).line()) { j++ }
+            if (j < tokens.size) {
+                insertAt = tokens.get(j - 1).offset() + tokens.get(j - 1).length()
+            } else {
+                insertAt = text.length()
+            }
+            break
+        }
+        i++
+    }
+    if (insertAt < 0) { return importLine + "\n" + text }
+    return text.substring(0, insertAt) + "\n" + importLine + text.substring(insertAt)
+}
+
+SchemataFileResult rewriteSchemataSource(String source, String file, Int startId, List<String> excludedIds) {
+    var diagnostics = new DiagnosticCollector()
+    var tokens = new Lexer(source, file, diagnostics).tokenize()
+    var errors: List<String> = listOf()
+    if (diagnostics.getDiagnostics().size() > 0) {
+        var i = 0
+        while (i < diagnostics.getDiagnostics().size()) {
+            errors.add((diagnostics.getDiagnostics().get(i) as Diagnostic).format())
+            i++
+        }
+        return SchemataFileResult(file, source, listOf(), startId, errors)
+    }
+    var sourceTokens: List<Token> = listOf()
+    var tokenIndex = 0
+    while (tokenIndex < tokens.size()) {
+        sourceTokens.add(tokens.get(tokenIndex) as Token)
+        tokenIndex++
+    }
+    var unit = new Parser(tokens, diagnostics, file).parse()
+    var i = 0
+    while (i < diagnostics.getDiagnostics().size()) {
+        errors.add((diagnostics.getDiagnostics().get(i) as Diagnostic).format())
+        i++
+    }
+    if (errors.size > 0) { return SchemataFileResult(file, source, listOf(), startId, errors) }
+    var collector = new SchemataCollector(source, file, sourceTokens, startId, excludedIds)
+    var edits: List<SchemataReplacement> = listOf()
+    collector.measureAndCollect(unit, false, edits)
+    if (collector.sites.size == 0) {
+        return SchemataFileResult(file, source, listOf(), startId, listOf())
+    }
+    var sorted = edits.sorted((a: SchemataReplacement, b: SchemataReplacement) -> b.start - a.start)
+    var rewritten = source
+    for (var edit in sorted) {
+        rewritten = rewritten.substring(0, edit.start) + edit.text + rewritten.substring(edit.end)
+    }
+    rewritten = insertSchemataImport(rewritten, unit, sourceTokens)
+    return SchemataFileResult(file, rewritten, collector.sites, collector.nextId, listOf())
+}
+
+List<Int> extractSwitchIdsFromLine(String line) {
+    var ids: List<Int> = listOf()
+    for (var marker in listOf("KofMutSwitch.is(", "KofMutSwitch.boolLit(")) {
+        var from = 0
+        while (from < line.length()) {
+            var pos = line.indexOf(marker, from)
+            if (pos < 0) { break }
+            var start = pos + marker.length()
+            var end = start
+            while (end < line.length()) {
+                var ch = line.substring(end, end + 1)
+                if (ch.matches("[0-9]")) { end++ } else { break }
+            }
+            if (end > start) { ids.add(line.substring(start, end).toInt()) }
+            from = end
+        }
+    }
+    return ids
+}
+
+List<Int> switchIdsAtLine(String rewritten, Int lineNumber) {
+    var lines = rewritten.split("\n")
+    var ids: List<Int> = listOf()
+    var center = lineNumber - 1
+    if (center >= 0 && center < lines.length) {
+        for (var id in extractSwitchIdsFromLine(lines[center])) {
+            if (!ids.contains(id)) { ids.add(id) }
+        }
+    }
+    if (ids.size == 0) {
+        var radius = 1
+        while (radius <= 2 && ids.size == 0) {
+            for (var idx in listOf(center - radius, center + radius)) {
+                if (idx >= 0 && idx < lines.length) {
+                    for (var id in extractSwitchIdsFromLine(lines[idx])) {
+                        if (!ids.contains(id)) { ids.add(id) }
+                    }
+                }
+            }
+            radius++
+        }
+    }
+    return ids
+}
+
+Bool isLifecycleHookName(String name) {
+    return name == "beforeAll" || name == "afterAll" || name == "setup" || name == "beforeEach" || name == "teardown" || name == "afterEach"
+}
+
+Bool isVoidReturnType(String returnType) {
+    return returnType == "void" || returnType == "Void" || returnType == ""
+}
+
+String findLifecycleHookInSource(String source, String file) {
+    var diagnostics = new DiagnosticCollector()
+    var tokens = new Lexer(source, file, diagnostics).tokenize()
+    if (diagnostics.getDiagnostics().size() > 0) { return "" }
+    var unit = new Parser(tokens, diagnostics, file).parse()
+    if (diagnostics.getDiagnostics().size() > 0) { return "" }
+    var i = 0
+    while (i < unit.declarations().size()) {
+        var decl = unit.declarations().get(i) as AstNode
+        if (decl instanceof FunctionDeclarationNode) {
+            var declaration = decl as FunctionDeclarationNode
+            if (isLifecycleHookName(declaration.name()) && declaration.parameters().size() == 0 && isVoidReturnType(declaration.returnType())) {
+                return declaration.name()
+            }
+        }
+        i++
+    }
+    return ""
+}
+
+String findLifecycleHook(String testRoot) {
+    var rootPath = new java.io.File(testRoot).toPath()
+    if (!Files.isDirectory(rootPath)) { return "" }
+    var found: List<String> = listOf()
+    var stream = Files.walk(rootPath)
+    try {
+        var iterator = stream.iterator()
+        while (iterator.hasNext()) {
+            var path = (iterator.next() as Path).toString()
+            var lower = path.toLowerCase()
+            if (lower.endsWith(".kf") || lower.endsWith(".kof") || lower.endsWith(".ptkf")) { found.add(path) }
+        }
+    } finally { stream.close() }
+    found.sort()
+    for (var path in found) {
+        var content = File(path).readText()
+        if (content != null) {
+            var hook = findLifecycleHookInSource(content, path)
+            if (hook != "") { return hook + " in " + new java.io.File(path).getName() }
+        }
+    }
+    return ""
+}

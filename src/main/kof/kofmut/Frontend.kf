@@ -361,6 +361,22 @@ class SourceFrontend {
                 var start = operand.start
                 var end = operand.end
                 if (expression.prefix()) {
+                    var expanding = true
+                    while (expanding) {
+                        var before = tokenBefore(start)
+                        var after = tokenAt(end)
+                        if (before != null && after != null && before.type().toString() == "LPAREN" && after.type().toString() == "RPAREN") {
+                            var beforeParen = tokenBefore(before.offset())
+                            if (beforeParen != null && beforeParen.type().toString() == "IDENTIFIER") {
+                                expanding = false
+                            } else {
+                                start = before.offset()
+                                end = after.offset() + after.length()
+                            }
+                        } else {
+                            expanding = false
+                        }
+                    }
                     var token = tokenBefore(start)
                     if (token != null && token.value() == expression.operator()) { start = token.offset() }
                 } else {
