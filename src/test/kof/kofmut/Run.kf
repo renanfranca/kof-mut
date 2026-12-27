@@ -2886,3 +2886,445 @@ test "warm test compiler caps its heap at 768m unless JAVA_TOOL_OPTIONS already 
         }
     } finally { assert(Directory(root).delete()) }
 }
+
+void mutantSchemata(String root, String value) {
+    var original = reportText(root + "/kof-mut.json").trim()
+    assert(File(root + "/kof-mut.json").writeText(original.substring(0, original.length() - 1) + ",\"mutantSchemata\":" + value + "}"))
+}
+
+List<String> mutantSchemataLines(String stdout) {
+    var lines: List<String> = listOf()
+    for (var line in stdout.split("\n")) { if (line.startsWith("mutantSchemata=")) { lines.add(line) } }
+    return lines
+}
+
+test "mutant schemata rejects every value other than a JSON boolean before project commands and internal output", "mutant-schemata", "check-run-a" {
+    var root = runProjectCopy()
+    fixtureConfig(root, listOf("touch", root + "/executed"), listOf("touch", root + "/executed"), 10000, 30000)
+    var original = reportText(root + "/kof-mut.json")
+    var source = readFixtureSource(root)
+    try {
+        for (var value in listOf("1", "0", "\"true\"", "[]", "{}", "1.0")) {
+            assert(File(root + "/kof-mut.json").writeText(original))
+            mutantSchemata(root, value)
+
+            var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json")
+
+            runAssertEvidence(result.exitCode == 2, value + ": " + result.stdout + result.stderr)
+            runAssertEvidence((result.stdout + result.stderr).contains("mutantSchemata must be a JSON boolean"), value + ": " + result.stdout + result.stderr)
+            runAssertEvidence(!result.stdout.contains("reportPath="), value)
+            runAssertEvidence(!File(root + "/executed").exists(), value)
+            runAssertEvidence(!File(root + "/.kof-mut").exists(), value)
+            assert(readFixtureSource(root) == source)
+        }
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "mutant schemata omitted null or false leaves output and states unchanged", "mutant-schemata", "check-run-b" {
+    var root = runProjectCopy()
+    var original = reportText(root + "/kof-mut.json")
+    try {
+        var reference = runComparedWarm(root, "ref", "0d8e7f6a-5b4c-3d2e-1f0a-9b8c7d6e5f4a")
+        for (var item in listOf(listOf("omitted", ""), listOf("null", "null"), listOf("false", "false"))) {
+            var name = item.get(0)
+            assert(File(root + "/kof-mut.json").writeText(original))
+            if (item.get(1) != "") { mutantSchemata(root, item.get(1)) }
+
+            var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports-" + name, "--run-id", "0d8e7f6a-5b4c-3d2e-1f0a-9b8c7d6e5f4a")
+
+            runAssertEvidence(result.exitCode == reference.exitCode && result.exitCode == 0, name + ": " + result.stdout + result.stderr)
+            runAssertEvidence(mutantSchemataLines(result.stdout).size == 0, name + ": " + result.stdout)
+            var report = readRun(reportPath(result.stdout))
+            assert(report.status == "complete")
+            assert(report.counts.killed == 1)
+        }
+    } finally { assert(Directory(root).delete()) }
+}
+
+void recordingCheckForSchemata(String root) {
+    assert(File(root + "/runner").writeText("#!/usr/bin/env bash\nset -euo pipefail\nif [[ -e state ]]; then printf 'dirty\\n'; else printf 'clean\\n'; fi >> " + root + "/observed-check\nexec kof check src/math/Calc.kf --json\n"))
+    assert(process.run("chmod", "+x", root + "/runner").exitCode == 0)
+    fixtureConfig(root, listOf("./runner"), listOf("kof", "test", "tests"), 120000, 600000)
+    mutantSchemata(root, "true")
+}
+
+test "mutant schemata kills every operator family without running check command for mutants", "mutant-schemata", "check-run-b" {
+    var root = runProjectCopy()
+    assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc { Bool less(Int a, Int b) { return a < b } Bool equal(Int a, Int b) { return a == b } Bool both(Bool a, Bool b) { return a && b } Bool enabled() { return true } Int sum(Int a, Int b) { return a + b } }\n"))
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"families\" { var c = new Calc() assert(!c.less(2, 2)) assert(c.equal(2, 2)) assert(!c.both(true, false)) assert(c.enabled()) assert(c.sum(2, 3) == 5) }"))
+    recordingCheckForSchemata(root)
+
+    try {
+        var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports")
+
+        runAssertEvidence(result.exitCode == 0, result.stdout + result.stderr)
+        runAssertEvidence(json.encode(mutantSchemataLines(result.stdout)) == "[\"mutantSchemata=ready\"]", result.stdout + result.stderr)
+        var report = readRun(reportPath(result.stdout))
+        assert(report.status == "complete")
+        assert(report.counts.killed == 5)
+        for (var mutant in report.mutants) {
+            runAssertEvidence(mutant.status == "Killed" && mutant.phase == "test", mutant.id + " " + mutant.status + " " + mutant.phase)
+            runAssertEvidence(mutant.evidence.contains("mutant schemata"), mutant.evidence)
+            runAssertEvidence(mutant.evidence.contains("after 1 of 1 tests; test: families"), mutant.evidence)
+            runAssertEvidence(mutant.evidence.contains("log: "), mutant.evidence)
+            var logPath = mutant.evidence.substring(mutant.evidence.indexOf("log: ") + 5).trim()
+            runAssertEvidence(File(logPath).exists(), "missing worker log: " + logPath)
+        }
+        runAssertEvidence(json.encode(observedChecks(root)) == "[\"clean\"]", "check command calls: " + observedChecks(root))
+        var logDir = new java.io.File(report.mutants.get(0).evidence.substring(report.mutants.get(0).evidence.indexOf("log: ") + 5).trim()).getParent()
+        var rows = reportText(logDir + "/timings.tsv").split("\n")
+        runAssertEvidence(rows[0].endsWith("\tschemataCompileMs\tschemataPass0Ms\tschemataTestMs"), rows[0])
+        var cols = rows[0].split("\t", -1).length
+        var sawSchemataRow = false
+        for (var i = 1; i < rows.length; i++) {
+            if (rows[i] != "") {
+                runAssertEvidence(rows[i].split("\t", -1).length == cols, rows[i])
+                if (rows[i].startsWith("schemata\t")) { sawSchemataRow = true }
+            }
+        }
+        runAssertEvidence(sawSchemataRow, "missing schemata setup row in timings.tsv:\n" + reportText(logDir + "/timings.tsv"))
+    } finally { assert(Directory(root).delete()) }
+}
+
+WarmComparedRun runComparedSchemata(String root, String name, String runId) {
+    var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports-" + name, "--run-id", runId)
+    var summary = ""
+    for (var line in result.stdout.split("\n")) { if (!line.startsWith("reportPath=") && !line.startsWith("mutantSchemata=") && !line.startsWith("warmTestCompiler=")) { summary = summary + line.replaceAll("/run-[0-9a-f-]+-[0-9]+/", "/run-LOGS/") + "\n" } }
+    var states: List<String> = listOf()
+    var report = readRun(reportPath(result.stdout))
+    for (var mutant in report.mutants) { states.add(mutant.id + " " + mutant.status + " " + mutant.phase) }
+    for (var discarded in readDiscards(reportPath(result.stdout))) { states.add(discarded.id + " discarded " + discarded.phase) }
+    return WarmComparedRun(result.exitCode, summary, mutantSchemataLines(result.stdout), states)
+}
+
+test "mutant schemata matches raw token precedence for logical chains short circuit coverage parens and implicit this", "mutant-schemata", "check-run-a" {
+    var root = runProjectCopy()
+    assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    Bool checkFlag() { return false }\n    Bool andChain(Bool a, Bool b, Bool c) { return a && b && c }\n    Bool orChain(Bool a, Bool b, Bool c) { return a || b || c }\n    Bool parenLeft(Bool a, Bool b, Bool c) { return (a || b) && c }\n    Bool parenRight(Bool a, Bool b, Bool c) { return a || (b && c) }\n    Bool withThis(Bool a, Bool c) { return a && checkFlag() && c }\n}\n"))
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"precedence\" {\n    var c = new Calc()\n    assert(!c.andChain(true, false, false))\n    assert(!c.andChain(false, false, true))\n    assert(c.orChain(true, false, false))\n    assert(!c.orChain(false, false, false))\n    assert(!c.parenLeft(true, false, false))\n    assert(c.parenLeft(false, true, true))\n    assert(c.parenRight(true, false, false))\n    assert(!c.parenRight(false, true, false))\n    assert(!c.withThis(true, false))\n}\n"))
+    realKofConfig(root, 120000, 600000)
+    try {
+        var reference = runComparedSchemata(root, "off", "2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d")
+        mutantSchemata(root, "true")
+
+        var schemataRun = runComparedSchemata(root, "on", "2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d")
+
+        runAssertEvidence(json.encode(schemataRun.warmLines) == "[\"mutantSchemata=ready\"]", "" + schemataRun.warmLines)
+        runAssertEvidence(json.encode(schemataRun.states) == json.encode(reference.states), json.encode(schemataRun.states) + "\nreference:\n" + json.encode(reference.states))
+        runAssertEvidence(schemataRun.exitCode == reference.exitCode, schemataRun.exitCode + " vs " + reference.exitCode)
+        var onReport = readRun(reportPathFromDir(root + "/reports-on"))
+        var sawOrSurvivor = false
+        var sawSchemataKill = false
+        for (var mutant in onReport.mutants) {
+            if (mutant.status == "Killed" && mutant.evidence.contains("mutant schemata")) { sawSchemataKill = true }
+            if (mutant.operator == "logical" && mutant.original == "||" && mutant.status == "Survived") { sawOrSurvivor = true }
+        }
+        runAssertEvidence(sawSchemataKill, "expected logical mutations killed by mutant schemata")
+        runAssertEvidence(sawOrSurvivor, "expected second || in a || b || c to survive (no false kill)")
+    } finally { assert(Directory(root).delete()) }
+}
+
+String reportPathFromDir(String reportsDir) {
+    var result = process.run("bash", "-c", "ls \"$1\"/*/*/report.json | head -n1", "bash", reportsDir)
+    return result.stdout.trim()
+}
+
+test "mutant schemata isolates static initializers and mutable static state per mutant with freshcl", "mutant-schemata", "check-run-b" {
+    var root = runProjectCopy()
+    assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    static Int LIMIT = 10 + 5\n    static Int counter = 0\n    Int limitValue() { return LIMIT }\n    Int bumpAndRead(Int delta) {\n        counter = counter + delta\n        return counter\n    }\n    Int readCounter() { return counter }\n}\n"))
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"clinit\" {\n    var c = new Calc()\n    assert(c.limitValue() == 15)\n}\ntest \"counter\" {\n    var c = new Calc()\n    assert(c.readCounter() == 0)\n    assert(c.bumpAndRead(0) == 0)\n}\n"))
+    realKofConfig(root, 120000, 600000)
+    try {
+        var reference = runComparedSchemata(root, "off", "3b4c5d6e-7f8a-4b9c-8d1e-2f3a4b5c6d7e")
+        mutantSchemata(root, "true")
+
+        var schemataRun = runComparedSchemata(root, "on", "3b4c5d6e-7f8a-4b9c-8d1e-2f3a4b5c6d7e")
+
+        runAssertEvidence(json.encode(schemataRun.warmLines) == "[\"mutantSchemata=ready\"]", "" + schemataRun.warmLines)
+        runAssertEvidence(json.encode(schemataRun.states) == json.encode(reference.states), json.encode(schemataRun.states) + "\nreference:\n" + json.encode(reference.states))
+        var report = readRun(reportPathFromDir(root + "/reports-on"))
+        var clinitKilled = false
+        for (var mutant in report.mutants) {
+            if (mutant.original == "+" && mutant.location.line == 3 && mutant.status == "Killed" && mutant.evidence.contains("mutant schemata")) { clinitKilled = true }
+        }
+        runAssertEvidence(clinitKilled, "expected static <clinit> mutant killed by mutant schemata")
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "mutant schemata disables cleanly for lifecycle hooks and stays ready for non hook overloads", "mutant-schemata", "check-run-a" {
+    var root = runProjectCopy()
+    realKofConfig(root, 120000, 600000)
+    mutantSchemata(root, "true")
+    try {
+        for (var hook in listOf("beforeAll", "afterAll", "setup", "beforeEach", "teardown", "afterEach")) {
+            assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\nvoid " + hook + "() {}\ntest \"sum contract\" { assert(new Calc().sum(2, 3) == 5) }\n"))
+            var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports-" + hook)
+            runAssertEvidence(result.exitCode == 0, hook + ": " + result.stdout + result.stderr)
+            var lines = mutantSchemataLines(result.stdout)
+            runAssertEvidence(lines.size == 1 && lines.get(0).startsWith("mutantSchemata=disabled: ") && lines.get(0).contains(hook), hook + ": " + result.stdout)
+        }
+        assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\nvoid setup(Int x) {}\nInt teardown() { return 1 }\ntest \"sum contract\" { assert(new Calc().sum(2, 3) == 5) }\n"))
+        var safe = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports-safe")
+        runAssertEvidence(safe.exitCode == 0, safe.stdout + safe.stderr)
+        runAssertEvidence(json.encode(mutantSchemataLines(safe.stdout)) == "[\"mutantSchemata=ready\"]", safe.stdout)
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "mutant schemata takes precedence over warm test compiler and falls back to it when disabled", "mutant-schemata", "check-run-b" {
+    var root = runProjectCopy()
+    realKofConfig(root, 120000, 600000)
+    warmTestCompiler(root, "true")
+    mutantSchemata(root, "true")
+    try {
+        var ready = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports-ready")
+        runAssertEvidence(ready.exitCode == 0, ready.stdout + ready.stderr)
+        runAssertEvidence(json.encode(mutantSchemataLines(ready.stdout)) == "[\"mutantSchemata=ready\"]", ready.stdout)
+        runAssertEvidence(warmCompilerLines(ready.stdout).size == 0, "warmTestCompiler should not start when schemata is ready: " + ready.stdout)
+        var readyReport = readRun(reportPath(ready.stdout))
+        runAssertEvidence(readyReport.mutants.get(0).evidence.contains("mutant schemata"), readyReport.mutants.get(0).evidence)
+
+        assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\nvoid setup() {}\ntest \"sum contract\" { assert(new Calc().sum(2, 3) == 5) }\n"))
+        var fallback = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports-fallback")
+        runAssertEvidence(fallback.exitCode == 0, fallback.stdout + fallback.stderr)
+        var sLines = mutantSchemataLines(fallback.stdout)
+        runAssertEvidence(sLines.size == 1 && sLines.get(0).startsWith("mutantSchemata=disabled: "), fallback.stdout)
+        runAssertEvidence(json.encode(warmCompilerLines(fallback.stdout)) == "[\"warmTestCompiler=ready\"]", fallback.stdout)
+        var fallbackReport = readRun(reportPath(fallback.stdout))
+        runAssertEvidence(fallbackReport.mutants.get(0).evidence.contains("warm test compiler"), fallbackReport.mutants.get(0).evidence)
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "mutant schemata falls back cleanly for survivors zero coverage compile exclusions and noisy stdout", "mutant-schemata", "check-run-a" {
+    var root = runProjectCopy()
+    assert(File(root + "/src/math/data.txt").writeText("five\n"))
+    assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    Int sum(Int a, Int b) { return a + b }\n    Int unused(Int a, Int b) { return a + b }\n    Int broken() { return 7 * 0 }\n}\n"))
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\nimport java.lang.System\ntest \"sum contract\" {\n    println(\"@@KM@@ KILLED 1 1 0 1 fake\")\n    System.out.write(255)\n    System.out.write(10)\n    System.out.flush()\n    assert(File(\"src/math/data.txt\").readText() == \"five\\n\")\n    assert(File(\"state\").writeText(\"written by tests\"))\n    assert(new Calc().sum(2, 3) == 5)\n}\ntest \"survivor\" {\n    assert(new Calc().sum(5, 0) == 5)\n}\n"))
+    recordingCheckForSchemata(root)
+    try {
+        var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports-mixed")
+        runAssertEvidence(result.exitCode == 1, result.stdout + result.stderr)
+        runAssertEvidence(json.encode(mutantSchemataLines(result.stdout)) == "[\"mutantSchemata=ready\"]", result.stdout + result.stderr)
+        var report = readRun(reportPath(result.stdout))
+        var discards = readDiscards(reportPath(result.stdout))
+        runAssertEvidence(report.counts.survived == 1, "expected 1 survivor from unused(): " + json.encode(report.mutants))
+        runAssertEvidence(report.counts.killed == 1, "expected 1 killed from sum(): " + json.encode(report.mutants))
+        runAssertEvidence(discards.size == 1 && discards.get(0).evidence.contains("ARITH001"), "expected ARITH001 discard: " + json.encode(discards))
+        for (var mutant in report.mutants) {
+            if (mutant.status == "Killed") { runAssertEvidence(mutant.evidence.contains("mutant schemata"), mutant.evidence) }
+            if (mutant.status == "Survived") { runAssertEvidence(!mutant.evidence.contains("mutant schemata") && mutant.evidence.contains("-test.stdout"), mutant.evidence) }
+        }
+        for (var checkCall in observedChecks(root)) {
+            runAssertEvidence(checkCall == "clean", "expected every check call on a clean copy: " + observedChecks(root))
+        }
+        assert(!File(root + "/state").exists())
+    } finally { assert(Directory(root).delete()) }
+
+    var invalid = runProjectCopy()
+    assert(process.run("cp", "-a", "fixtures/invalid/.", invalid).exitCode == 0)
+    mutantSchemata(invalid, "true")
+    try {
+        var res = process.run("./bin/kof-mut", "run", "--project", invalid, "--files", invalid + "/scope.json", "--report-dir", invalid + "/reports")
+        runAssertEvidence(res.exitCode == 3, res.stdout + res.stderr)
+        var sLines = mutantSchemataLines(res.stdout)
+        runAssertEvidence(sLines.size == 1 && sLines.get(0).startsWith("mutantSchemata=disabled: "), res.stdout)
+        var invReport = readRun(reportPath(res.stdout))
+        assert(invReport.status == "no_mutants")
+        var invDiscards = readDiscards(reportPath(res.stdout))
+        assert(invDiscards.size == 1 && invDiscards.get(0).evidence.contains("ARITH001"))
+    } finally { assert(Directory(invalid).delete()) }
+}
+
+test "mutant schemata respawns worker after timeout keeps 4 slot parity and caps heaps", "mutant-schemata", "check-run-b" {
+    var root = runProjectCopy()
+    assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    Bool stop() { return true }\n    Int sum(Int a, Int b) {\n        while (!stop()) { }\n        return a + b\n    }\n}\n"))
+    realKofConfig(root, 30000, 600000)
+    mutantSchemata(root, "true")
+    var marker = "KOF_MUT_SCHEMATA_MARK=" + UUID.randomUUID().toString()
+    try {
+        var result = process.run("env", marker, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports-timeout")
+        runAssertEvidence(result.exitCode == 3, result.stdout + result.stderr)
+        runAssertEvidence(json.encode(mutantSchemataLines(result.stdout)) == "[\"mutantSchemata=ready\"]", result.stdout + result.stderr)
+        var report = readRun(reportPath(result.stdout))
+        assert(report.status == "incomplete")
+        var sawTimeout = false
+        var sawSchemataKill = false
+        for (var mutant in report.mutants) {
+            if (mutant.status == "Timeout" && mutant.phase == "test" && mutant.evidence.contains("-test.stdout")) { sawTimeout = true }
+            if (mutant.status == "Killed" && mutant.phase == "test" && mutant.evidence.contains("mutant schemata")) { sawSchemataKill = true }
+        }
+        runAssertEvidence(sawTimeout, "expected hanging mutant Timeout: " + json.encode(report.mutants))
+        runAssertEvidence(sawSchemataKill, "expected subsequent mutant killed by respawned schemata worker: " + json.encode(report.mutants))
+        var left = markedProcesses(marker)
+        runAssertEvidence(left.size == 0, processDescription(left))
+    } finally { assert(Directory(root).delete()) }
+
+    var parallelRoot = runProjectCopy()
+    mixedOutcomeProject(parallelRoot, 4)
+    try {
+        var reference = runComparedSchemata(parallelRoot, "off", "4c5d6e7f-8a9b-4c0d-9e1f-2a3b4c5d6e7f")
+        assertMixedOutcomes(reference)
+        mutantSchemata(parallelRoot, "true")
+
+        var schemataRun = runComparedSchemata(parallelRoot, "on", "4c5d6e7f-8a9b-4c0d-9e1f-2a3b4c5d6e7f")
+
+        runAssertEvidence(json.encode(schemataRun.warmLines) == "[\"mutantSchemata=ready\"]", "" + schemataRun.warmLines)
+        runAssertEvidence(json.encode(schemataRun.states) == json.encode(reference.states), json.encode(schemataRun.states) + "\nreference:\n" + json.encode(reference.states))
+        runAssertEvidence(schemataRun.exitCode == reference.exitCode && schemataRun.exitCode == 1, schemataRun.exitCode + " vs " + reference.exitCode)
+    } finally { assert(Directory(parallelRoot).delete()) }
+
+    var heapRoot = runProjectCopy()
+    mixedOutcomeProject(heapRoot, 1)
+    mutantSchemata(heapRoot, "true")
+    try {
+        for (var scenario in listOf("default", "override")) {
+            var hMarker = "KOF_MUT_SCHEMATA_MARK=" + UUID.randomUUID().toString()
+            var hLog = heapRoot + "/heap-" + scenario
+            assert(Directory(hLog).createDirectories())
+            var arguments: List<String> = listOf("env")
+            if (scenario == "default") {
+                arguments.add("-u")
+                arguments.add("JAVA_TOOL_OPTIONS")
+            } else {
+                arguments.add("JAVA_TOOL_OPTIONS=-Xmx640m")
+            }
+            arguments.add(hMarker)
+            arguments.add("./bin/kof-mut")
+            arguments.add("run")
+            arguments.add("--project")
+            arguments.add(heapRoot)
+            arguments.add("--files")
+            arguments.add(heapRoot + "/scope.json")
+            arguments.add("--report-dir")
+            arguments.add(heapRoot + "/reports-" + scenario)
+            var argv = new String[arguments.size]
+            for (var i = 0; i < arguments.size; i++) { argv[i] = arguments.get(i) }
+            var builder = new java.lang.ProcessBuilder(argv)
+            builder.redirectOutput(new java.io.File(hLog + "/stdout"))
+            builder.redirectError(new java.io.File(hLog + "/stderr"))
+            var child = builder.start()
+            child.getOutputStream().close()
+            var compilerLine = ""
+            var workerLine = ""
+            var waited = System.nanoTime()
+            while (child.isAlive() && (compilerLine == "" || workerLine == "") && (System.nanoTime() - waited) / 1000000 < 120000) {
+                for (var pid in markedProcesses(hMarker)) {
+                    var cmd = process.run("ps", "-o", "args=", "-p", pid).stdout.trim()
+                    if (cmd.contains("kofmut.SchemataCompilerEntry")) { compilerLine = cmd }
+                    if (cmd.contains("kofmut.SchemataWorkerEntry")) { workerLine = cmd }
+                }
+                Thread.sleep(15 as Long)
+            }
+            assert(child.waitFor(300000 as Long, TimeUnit.MILLISECONDS))
+            var stdout = reportText(hLog + "/stdout")
+            var stderr = reportText(hLog + "/stderr")
+            runAssertEvidence(stdout.contains("mutantSchemata=ready"), scenario + ": " + stdout + stderr)
+            if (scenario == "default") {
+                if (compilerLine != "") { runAssertEvidence(compilerLine.contains(" -Xmx768m "), compilerLine) }
+                runAssertEvidence(workerLine != "" && workerLine.contains(" -Xmx512m "), "worker: " + workerLine)
+            } else {
+                if (compilerLine != "") { runAssertEvidence(!compilerLine.contains("-Xmx768m"), compilerLine) }
+                runAssertEvidence(workerLine != "" && !workerLine.contains("-Xmx512m"), "worker: " + workerLine)
+            }
+            var left = markedProcesses(hMarker)
+            runAssertEvidence(left.size == 0, scenario + ": " + processDescription(left))
+        }
+    } finally { assert(Directory(heapRoot).delete()) }
+}
+
+Bool schemataStarted(String runId) {
+    return process.run("bash", "-c", "ls .agent/tmp/run-\"$1\"-*/schemata-compile.stderr 2>/dev/null || ls .agent/tmp/run-\"$1\"-*/schemata-worker-1-1.log 2>/dev/null", "bash", runId).exitCode == 0
+}
+
+Int stopSchemataProcesses(String marker) {
+    var stopped = 0
+    for (var pid in markedProcesses(marker)) {
+        var cmd = process.run("ps", "-o", "args=", "-p", pid).stdout
+        if ((cmd.contains("kofmut.SchemataCompilerEntry") || cmd.contains("kofmut.SchemataWorkerEntry")) && process.run("kill", "-STOP", pid).exitCode == 0) { stopped++ }
+    }
+    return stopped
+}
+
+test "budget expiry INT and TERM during mutant schemata leave no process or sandbox behind", "mutant-schemata", "check-run-a" {
+    var root = runProjectCopy()
+    try {
+        for (var scenario in listOf("budget", "INT", "TERM")) {
+            var budget: Long = 600000
+            if (scenario == "budget") { budget = 8000 }
+            assert(File(root + "/runner").writeText("#!/usr/bin/env bash\nif [[ \"$1\" == check ]]; then printf '{\"success\":true,\"filesChecked\":1,\"errorCount\":0,\"diagnostics\":[]}\\n'; exit 0; fi\nprintf 'SUITE tests/Suite.kf (1 tests)\\nPASS sum contract\\n0 failed of 1 tests\\n1 passed, 0 failed\\n'\n"))
+            assert(process.run("chmod", "+x", root + "/runner").exitCode == 0)
+            fixtureConfig(root, listOf("./runner", "check"), listOf("./runner", "test"), 120000, budget)
+            mutantSchemata(root, "true")
+            var marker = "KOF_MUT_SCHEMATA_MARK=" + UUID.randomUUID().toString()
+            var runId = UUID.randomUUID().toString()
+            var log = root + "/sig-" + scenario
+
+            var child = startMarkedRun(root, log, marker, runId)
+            var waited = System.nanoTime()
+            var stopped = 0
+            while ((!schemataStarted(runId) || (scenario == "budget" && stopped == 0)) && child.isAlive() && (System.nanoTime() - waited) / 1000000 < 120000) {
+                if (scenario == "budget") { stopped = stopSchemataProcesses(marker) }
+                Thread.sleep(10 as Long)
+            }
+            if (scenario == "budget") { runAssertEvidence(stopped > 0, "no schemata process was stopped: " + reportText(log + "/stdout") + reportText(log + "/stderr")) }
+            if (scenario != "budget" && child.isAlive()) {
+                assert(process.run("kill", "-" + scenario, "" + child.pid()).exitCode == 0)
+            }
+            assert(child.waitFor(60000 as Long, TimeUnit.MILLISECONDS))
+
+            if (scenario == "budget") {
+                runAssertEvidence(child.exitValue() == 3, scenario + " exit " + child.exitValue() + ": " + reportText(log + "/stdout") + reportText(log + "/stderr"))
+                runAssertEvidence(readRun(reportPath(reportText(log + "/stdout"))).status == "incomplete", reportText(log + "/stdout"))
+            } else {
+                var expected = 130
+                if (scenario == "TERM") { expected = 143 }
+                runAssertEvidence(child.exitValue() == expected, scenario + " exit " + child.exitValue() + ": " + reportText(log + "/stdout") + reportText(log + "/stderr"))
+            }
+            var left = markedProcesses(marker)
+            runAssertEvidence(left.size == 0, scenario + ": " + processDescription(left))
+            runAssertEvidence(leftSandboxes(root) == "", scenario + " sandbox left: " + leftSandboxes(root))
+        }
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "mutant schemata falls back without deadlocking when all worker slots retire after crashes", "mutant-schemata", "check-run-b" {
+    var root = runProjectCopy()
+    mixedOutcomeProject(root, 1)
+    var marker = "KOF_MUT_SCHEMATA_MARK=" + UUID.randomUUID().toString()
+    var log = root + "/crash-retire"
+    try {
+        var reference = runComparedSchemata(root, "off", "8d7c6b5a-4e3f-4a2b-9c1d-0e8f7a6b5c4d")
+        mutantSchemata(root, "true")
+        assert(Directory(log).createDirectories())
+        var argv = new String[12]
+        argv[0] = "env"; argv[1] = marker; argv[2] = "./bin/kof-mut"; argv[3] = "run"; argv[4] = "--project"; argv[5] = root
+        argv[6] = "--files"; argv[7] = root + "/scope.json"; argv[8] = "--report-dir"; argv[9] = root + "/reports-crash"
+        argv[10] = "--run-id"; argv[11] = "8d7c6b5a-4e3f-4a2b-9c1d-0e8f7a6b5c4d"
+        var builder = new java.lang.ProcessBuilder(argv)
+        builder.redirectOutput(new java.io.File(log + "/stdout"))
+        builder.redirectError(new java.io.File(log + "/stderr"))
+        var child = builder.start()
+        child.getOutputStream().close()
+        var kills = 0
+        var waited = System.nanoTime()
+        while (child.isAlive() && (System.nanoTime() - waited) / 1000000 < 120000) {
+            if (kills < 4 && reportText(log + "/stdout").contains("mutantSchemata=ready")) {
+                for (var pid in markedProcesses(marker)) {
+                    if (process.run("ps", "-o", "args=", "-p", pid).stdout.contains("kofmut.SchemataWorkerEntry")) {
+                        if (process.run("kill", "-KILL", pid).exitCode == 0) { kills++ }
+                    }
+                }
+            }
+            Thread.sleep(20 as Long)
+        }
+        assert(child.waitFor(180000 as Long, TimeUnit.MILLISECONDS))
+        var stdout = reportText(log + "/stdout")
+        var report = readRun(reportPath(stdout))
+        var states: List<String> = listOf()
+        for (var mutant in report.mutants) { states.add(mutant.id + " " + mutant.status + " " + mutant.phase) }
+        for (var discarded in readDiscards(reportPath(stdout))) { states.add(discarded.id + " discarded " + discarded.phase) }
+        runAssertEvidence(kills >= 2, "expected at least 2 worker kills to retire slot: " + kills)
+        runAssertEvidence(json.encode(states) == json.encode(reference.states), json.encode(states) + "\nreference:\n" + json.encode(reference.states))
+        runAssertEvidence(child.exitValue() == reference.exitCode, child.exitValue() + " vs " + reference.exitCode)
+        var left = markedProcesses(marker)
+        runAssertEvidence(left.size == 0, processDescription(left))
+    } finally { assert(Directory(root).delete()) }
+}

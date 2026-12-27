@@ -263,7 +263,95 @@ fieldAndLocalResolution() {
     println("PASS frontend: this fields resolve independently of lexical parameters and locals")
 }
 
+schemataRewritesAllFamiliesAndExcludesText() {
+    var source = "package sample\nclass Calc { Bool less(Int a, Int b) { return a < b } Bool equal(Int a, Int b) { return a == b } Bool both(Bool a, Bool b) { return a && b } Bool enabled() { return true } Int sum(Int a, Int b) { return a + b } String label(String a, String b) { return a + b } }\n"
+
+    var result = rewriteSchemataSource(source, "sample/Calc.kf", 1, listOf())
+
+    assert(result.errors.size == 0)
+    assert(result.sites.size == 5)
+    assert(result.nextId == 6)
+    assert(result.rewritten.contains("import kofmut_schemata.KofMutSwitch"))
+    assert(result.rewritten.contains("KofMutSwitch.boolLit("))
+    assert(result.rewritten.contains("KofMutSwitch.is("))
+    var reparsed = scanSource(result.rewritten, "sample/Calc.kf")
+    assert(reparsed.errors.size == 0)
+    println("PASS schemata: all five operator families rewrite cleanly and text concatenation stays excluded")
+}
+
+schemataFlattensLogicalChainsWithRawPrecedence() {
+    var andChain = "Bool f(Bool a, Bool b, Bool c) { return a && b && c }"
+    var andResult = rewriteSchemataSource(andChain, "Chain.kf", 1, listOf())
+    assert(andResult.errors.size == 0)
+    assert(andResult.sites.size == 2)
+    assert(andResult.rewritten.contains("if (KofMutSwitch.is(1)) ((a) || (b) && (c))"))
+    assert(andResult.rewritten.contains("else if (KofMutSwitch.is(2)) ((a) && (b) || (c))"))
+    assert(andResult.rewritten.contains("else ((a) && (b) && (c))"))
+    assert(scanSource(andResult.rewritten, "Chain.kf").errors.size == 0)
+
+    var orChain = "Bool g(Bool a, Bool b, Bool c) { return a || b || c }"
+    var orResult = rewriteSchemataSource(orChain, "OrChain.kf", 1, listOf())
+    assert(orResult.errors.size == 0)
+    assert(orResult.sites.size == 2)
+    assert(orResult.rewritten.contains("if (KofMutSwitch.is(1)) ((a) && (b) || (c))"))
+    assert(orResult.rewritten.contains("else if (KofMutSwitch.is(2)) ((a) || (b) && (c))"))
+    assert(orResult.rewritten.contains("else ((a) || (b) || (c))"))
+    assert(scanSource(orResult.rewritten, "OrChain.kf").errors.size == 0)
+
+    var mixed = "Bool m(Bool a, Bool b, Bool c) { return a && b || c }"
+    var mixedResult = rewriteSchemataSource(mixed, "Mixed.kf", 1, listOf())
+    assert(mixedResult.errors.size == 0)
+    assert(mixedResult.sites.size == 2)
+    assert(mixedResult.rewritten.contains("if (KofMutSwitch.is(1)) ((a) || (b) || (c))"))
+    assert(mixedResult.rewritten.contains("else if (KofMutSwitch.is(2)) ((a) && (b) && (c))"))
+    assert(scanSource(mixedResult.rewritten, "Mixed.kf").errors.size == 0)
+
+    var parenthesized = "Bool p(Bool a, Bool b, Bool c) { return (a || b) && c }"
+    var parenResult = rewriteSchemataSource(parenthesized, "Paren.kf", 1, listOf())
+    assert(parenResult.errors.size == 0)
+    assert(parenResult.sites.size == 2)
+    if (!parenResult.rewritten.contains("if (KofMutSwitch.is(2)) ((a || b) || (c))")) { println(parenResult.rewritten); assert(false) }
+    assert(parenResult.rewritten.contains("KofMutSwitch.is(1)") && parenResult.rewritten.contains("KofMutSwitch.is(2)"))
+    var parenScan = scanSource(parenResult.rewritten, "Paren.kf")
+    if (parenScan.errors.size != 0) { println("REWRITTEN: " + parenResult.rewritten); println("ERRORS: " + parenScan.errors); assert(false) }
+
+    var unary = "Bool u(Bool a, Bool b) { return !(a && b) }"
+    var unaryResult = rewriteSchemataSource(unary, "Unary.kf", 1, listOf())
+    assert(unaryResult.errors.size == 0)
+    assert(unaryResult.sites.size == 1)
+    assert(scanSource(unaryResult.rewritten, "Unary.kf").errors.size == 0)
+    println("PASS schemata: logical chains flatten with exact raw token precedence and preserve explicit parens")
+}
+
+schemataRespectsExclusionsAndLeavesUnchangedFileWithoutImport() {
+    var source = "Int sum(Int a, Int b) { return a + b }"
+    var first = rewriteSchemataSource(source, "Calc.kf", 1, listOf())
+    assert(first.sites.size == 1)
+    var excludedId = first.sites.get(0).id
+
+    var second = rewriteSchemataSource(source, "Calc.kf", 1, listOf(excludedId))
+
+    assert(second.errors.size == 0)
+    assert(second.sites.size == 0)
+    assert(second.rewritten == source)
+    assert(!second.rewritten.contains("kofmut_schemata.KofMutSwitch"))
+    println("PASS schemata: excluded sites are omitted and empty files stay untouched")
+}
+
+schemataDetectsOnlyZeroArgVoidLifecycleHooks() {
+    for (var name in listOf("beforeAll", "afterAll", "setup", "beforeEach", "teardown", "afterEach")) {
+        var found = findLifecycleHookInSource("void " + name + "() {}\ntest \"ok\" { assert(true) }", name + ".kf")
+        assert(found == name)
+    }
+    assert(findLifecycleHookInSource("void setup(Int x) {}\nInt teardown() { return 1 }\ntest \"ok\" { assert(true) }", "Safe.kf") == "")
+    println("PASS schemata: lifecycle hook scanner flags all six hooks and ignores non-hooks")
+}
+
 main() {
+    schemataRewritesAllFamiliesAndExcludesText()
+    schemataFlattensLogicalChainsWithRawPrecedence()
+    schemataRespectsExclusionsAndLeavesUnchangedFileWithoutImport()
+    schemataDetectsOnlyZeroArgVoidLifecycleHooks()
     fieldAndLocalResolution()
     textScopesAndUnaryOperands()
     compositeExpressionTraversal()
