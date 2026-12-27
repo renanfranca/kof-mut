@@ -166,6 +166,38 @@ class SchemataCollector {
         return curEnd
     }
 
+    SchemataSpan expandGroupingParensBefore(SchemataSpan span, Int beforeOffset) {
+        var curStart = span.start
+        var curEnd = span.end
+        var expanding = true
+        while (expanding) {
+            var before = tokenBefore(curStart)
+            var after = tokenAt(curEnd)
+            if (before != null && after != null && before.type().toString() == "LPAREN" && after.type().toString() == "RPAREN" && after.offset() < beforeOffset) {
+                var beforeParen = tokenBefore(before.offset())
+                if (beforeParen != null && beforeParen.type().toString() == "IDENTIFIER") {
+                    expanding = false
+                } else {
+                    curStart = before.offset()
+                    curEnd = after.offset() + after.length()
+                }
+            } else {
+                expanding = false
+            }
+        }
+        return SchemataSpan(curStart, curEnd, span.text)
+    }
+
+    Int firstBracketOffset(Int fromOffset, Int fallbackOffset) {
+        var i = 0
+        while (i < tokens.size) {
+            var token = tokens.get(i)
+            if (token.offset() >= fromOffset && token.type().toString() == "LBRACKET") { return token.offset() }
+            i++
+        }
+        return fallbackOffset
+    }
+
     Bool leftChildParenthesized(Int leftStart, Int leftEnd, Int opOffset) {
         var before = tokenBefore(leftStart)
         var after = tokenAt(leftEnd)
@@ -249,7 +281,10 @@ class SchemataCollector {
                     if (token.type().toString() == "LPAREN") {
                         depth--
                         if (depth == 0) {
-                            if (receiver != null) { return SchemataSpan(receiver.start, end.offset() + end.length(), false) }
+                            if (receiver != null) {
+                                var expanded = expandGroupingParensBefore(receiver, token.offset())
+                                return SchemataSpan(expanded.start, end.offset() + end.length(), false)
+                            }
                             var j = i - 1
                             while (j >= 0) {
                                 var callee = tokens.get(j)
@@ -582,7 +617,10 @@ class SchemataCollector {
             var receiver = measureAndCollect(expression.receiver(), false, sink)
             measureAndCollect(expression.index(), false, sink)
             var end = arrayEnd(expression.position().offset())
-            if (receiver != null && end >= 0) { return SchemataSpan(receiver.start, end, false) }
+            if (receiver != null && end >= 0) {
+                var expanded = expandGroupingParensBefore(receiver, firstBracketOffset(receiver.end, end))
+                return SchemataSpan(expanded.start, end, false)
+            }
             return null
         }
         if (node instanceof NewArrayExpr) {
@@ -628,7 +666,10 @@ class SchemataCollector {
                 if ((owner as IdentifierExpr).name() == "this") { text = knownFieldText(expression.fieldName()) }
             }
             var field = tokenBefore(expression.position().offset())
-            if (receiver != null && field != null) { return SchemataSpan(receiver.start, field.offset() + field.length(), text) }
+            if (receiver != null && field != null) {
+                var expanded = expandGroupingParensBefore(receiver, field.offset())
+                return SchemataSpan(expanded.start, field.offset() + field.length(), text)
+            }
             return null
         }
         if (node instanceof NewExpr) {
@@ -692,13 +733,17 @@ class SchemataCollector {
                 var isText = expression.operator() == "+" && (left.text || right.text)
                 var replacement = replacementFor(expression.operator())
                 var opToken = singleOperatorToken(left.end, right.start, expression.operator())
+                var exprStart = left.start
+                var exprEnd = right.end
+                if (opToken != null) {
+                    exprStart = expandLeftGroupingParens(left.start, left.end, opToken.offset())
+                    exprEnd = expandRightGroupingParens(right.start, right.end, opToken.offset() + opToken.length())
+                }
                 if (replacement != "" && !isText && opToken != null) {
                     var mutantId = file + ":" + opToken.offset() + ":" + replacement
                     if (!excluded(mutantId)) {
                         var id = nextId
                         nextId++
-                        var exprStart = expandLeftGroupingParens(left.start, left.end, opToken.offset())
-                        var exprEnd = expandRightGroupingParens(right.start, right.end, opToken.offset() + opToken.length())
                         sites.add(SchemataSite(id, mutantId, file, familyFor(expression.operator()), expression.operator(), replacement, opToken.line(), opToken.column(), opToken.offset(), opToken.length(), exprStart, exprEnd))
                         var origLeft = source.substring(left.start, left.end)
                         var origRight = source.substring(right.start, right.end)
@@ -711,7 +756,7 @@ class SchemataCollector {
                 }
                 for (var edit in leftEdits) { sink.add(edit) }
                 for (var edit in rightEdits) { sink.add(edit) }
-                return SchemataSpan(left.start, right.end, isText)
+                return SchemataSpan(exprStart, exprEnd, isText)
             }
             for (var edit in leftEdits) { sink.add(edit) }
             for (var edit in rightEdits) { sink.add(edit) }
@@ -726,7 +771,16 @@ class SchemataCollector {
             var expression = node as BinaryExpr
             var left = measureSpan(expression.left())
             var right = measureSpan(expression.right())
-            if (left != null && right != null) { return SchemataSpan(left.start, right.end, expression.operator() == "+" && (left.text || right.text)) }
+            if (left != null && right != null) {
+                var opToken = singleOperatorToken(left.end, right.start, expression.operator())
+                var exprStart = left.start
+                var exprEnd = right.end
+                if (opToken != null) {
+                    exprStart = expandLeftGroupingParens(left.start, left.end, opToken.offset())
+                    exprEnd = expandRightGroupingParens(right.start, right.end, opToken.offset() + opToken.length())
+                }
+                return SchemataSpan(exprStart, exprEnd, expression.operator() == "+" && (left.text || right.text))
+            }
             return null
         }
         var dummy: List<SchemataReplacement> = listOf()
@@ -773,12 +827,14 @@ class SchemataCollector {
         }
         var leafOrigs: List<String> = listOf()
         var leafRews: List<String> = listOf()
+        var allLeafEdits: List<SchemataReplacement> = listOf()
         var chainStart = -1
         var chainEnd = -1
         for (var i = 0; i < leaves.size; i++) {
             var leafEdits: List<SchemataReplacement> = listOf()
             var span = measureAndCollect(leaves.get(i), false, leafEdits)
             if (span == null) { return null }
+            for (var edit in leafEdits) { allLeafEdits.add(edit) }
             if (i == 0) { chainStart = expandLeftGroupingParens(span.start, span.end, opTokens.get(0).offset()) }
             if (i == leaves.size - 1) {
                 var prevOp = opTokens.get(i - 1)
@@ -802,18 +858,16 @@ class SchemataCollector {
                 activeOpIndices.add(k)
             }
         }
+        if (activeSites.size == 0) {
+            for (var edit in allLeafEdits) { sink.add(edit) }
+            return SchemataSpan(chainStart, chainEnd, false)
+        }
         var originalChain = "("
         for (var i = 0; i < leaves.size; i++) {
             if (i > 0) { originalChain = originalChain + " " + opTokens.get(i - 1).value() + " " }
             originalChain = originalChain + "(" + leafRews.get(i) + ")"
         }
         originalChain = originalChain + ")"
-        if (activeSites.size == 0) {
-            if (originalChain != "(" + source.substring(chainStart, chainEnd) + ")") {
-                sink.add(SchemataReplacement(chainStart, chainEnd, originalChain))
-            }
-            return SchemataSpan(chainStart, chainEnd, false)
-        }
         var expr = "("
         for (var s = 0; s < activeSites.size; s++) {
             var site = activeSites.get(s)

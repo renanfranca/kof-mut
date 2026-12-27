@@ -3023,6 +3023,98 @@ test "mutant schemata matches raw token precedence for logical chains short circ
     } finally { assert(Directory(root).delete()) }
 }
 
+test "mutant schemata compiles and kills grouping parenthesis expressions", "mutant-schemata", "check-run-a" {
+    var root = runProjectCopy()
+    assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Holder {\n    Int value = 1\n    constructor(Int v) { value = v }\n}\nclass Calc {\n    Bool leftGroup(Int n) { return (n / 3) % 2 == 0 }\n    Bool rightGroup(Int n) { return n % (2 + 1) == 0 }\n    Bool chainGroup(Bool a, Bool b, Int n) { return a || (b && (n / 3) % 2 == 0) }\n    Bool callReceiver(Int a, Int b) { return (a + b).toString() == \"3\" }\n    Bool fieldReceiver(Int v) { var h = new Holder(v); return (h).value == 1 }\n    Bool arrayReceiver(Int[] arr) { return (arr)[0] == 1 }\n}\n"))
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"grouping parens\" {\n    var c = new Calc()\n    assert(c.leftGroup(6))\n    assert(c.leftGroup(1))\n    assert(!c.leftGroup(3))\n    assert(c.rightGroup(6))\n    assert(!c.rightGroup(4))\n    assert(c.chainGroup(false, true, 6))\n    assert(c.chainGroup(false, true, 1))\n    assert(!c.chainGroup(false, true, 3))\n    assert(c.chainGroup(true, false, 3))\n    assert(c.callReceiver(1, 2))\n    assert(!c.callReceiver(1, 3))\n    assert(c.fieldReceiver(1))\n    assert(!c.fieldReceiver(2))\n    var arr = new Int[2]\n    arr[0] = 1\n    arr[1] = 2\n    assert(c.arrayReceiver(arr))\n    arr[0] = 2\n    assert(!c.arrayReceiver(arr))\n}\n"))
+    realKofConfig(root, 120000, 600000)
+    try {
+        var reference = runComparedSchemata(root, "off", "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e")
+        runAssertEvidence(reference.exitCode == 0, "reference exit " + reference.exitCode + ": " + reference.stdout)
+        mutantSchemata(root, "true")
+
+        var schemataRun = runComparedSchemata(root, "on", "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e")
+
+        runAssertEvidence(json.encode(schemataRun.warmLines) == "[\"mutantSchemata=ready\"]", "" + schemataRun.warmLines + "\n" + schemataRun.stdout)
+        runAssertEvidence(json.encode(schemataRun.states) == json.encode(reference.states), json.encode(schemataRun.states) + "\nreference:\n" + json.encode(reference.states))
+        runAssertEvidence(schemataRun.exitCode == reference.exitCode && schemataRun.exitCode == 0, schemataRun.exitCode + " vs " + reference.exitCode)
+        var onReport = readRun(reportPathFromDir(root + "/reports-on"))
+        runAssertEvidence(onReport.mutants.size > 0, "expected mutants")
+        for (var mutant in onReport.mutants) {
+            runAssertEvidence(mutant.status == "Killed" && mutant.evidence.contains("mutant schemata"), mutant.id + ": " + mutant.status + " " + mutant.evidence)
+        }
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "mutant schemata isolates a file that fails schemata compilation and reports partial status", "mutant-schemata", "check-run-b" {
+    var root = runProjectCopy()
+    assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    Int sum(Int a, Int b) { return a + b }\n}\n"))
+    assert(File(root + "/src/math/Broken.kf").writeText("package src.math\nclass Broken {\n    String label(Int a, Int b, Int c, Int d) { return \"a\" }\n    String greet() {\n        return label(\n            1,\n            2,\n            3,\n            4\n        ) + label(1, 2, 3, 4)\n    }\n    Int plus(Int a, Int b) { return a + b }\n}\n"))
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\nimport src.math.Broken\ntest \"both\" {\n    var c = new Calc()\n    var b = new Broken()\n    assert(c.sum(2, 3) == 5)\n    assert(b.plus(2, 3) == 5)\n    assert(b.greet() == \"aa\")\n}\n"))
+    assert(File(root + "/scope.json").writeText("[\"src/math/Calc.kf\",\"src/math/Broken.kf\"]\n"))
+    realKofConfig(root, 120000, 600000)
+    try {
+        var reference = runComparedSchemata(root, "off", "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f")
+        runAssertEvidence(reference.exitCode == 0 || reference.exitCode == 3, "reference exit " + reference.exitCode + ": " + reference.stdout)
+        mutantSchemata(root, "true")
+        warmTestCompiler(root, "true")
+
+        var rawPartial = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports-partial", "--run-id", "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f")
+        var partialStates: List<String> = listOf()
+        var partialReport = readRun(reportPath(rawPartial.stdout))
+        for (var mutant in partialReport.mutants) { partialStates.add(mutant.id + " " + mutant.status + " " + mutant.phase) }
+        for (var discarded in readDiscards(reportPath(rawPartial.stdout))) { partialStates.add(discarded.id + " discarded " + discarded.phase) }
+
+        runAssertEvidence(json.encode(mutantSchemataLines(rawPartial.stdout)) == "[\"mutantSchemata=partial (excluded 1 file: src/math/Broken.kf)\"]", rawPartial.stdout + rawPartial.stderr)
+        runAssertEvidence(!rawPartial.stdout.contains("warmTestCompiler="), rawPartial.stdout)
+        runAssertEvidence(json.encode(partialStates) == json.encode(reference.states), json.encode(partialStates) + "\nreference:\n" + json.encode(reference.states))
+        runAssertEvidence(rawPartial.exitCode == reference.exitCode, rawPartial.stdout + rawPartial.stderr)
+        var sawGoodSchemata = false
+        var sawBrokenFallback = false
+        for (var mutant in partialReport.mutants) {
+            if (mutant.file == "src/math/Calc.kf" && mutant.evidence.contains("mutant schemata")) { sawGoodSchemata = true }
+            if (mutant.file == "src/math/Broken.kf" && mutant.evidence.contains("-test.stdout")) { sawBrokenFallback = true }
+        }
+        runAssertEvidence(sawGoodSchemata, "expected Calc.kf killed by mutant schemata: " + json.encode(partialReport.mutants))
+        runAssertEvidence(sawBrokenFallback, "expected Broken.kf evaluated via official fallback: " + json.encode(partialReport.mutants))
+
+        assert(File(root + "/only-broken.json").writeText("[\"src/math/Broken.kf\"]\n"))
+        var disabled = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/only-broken.json", "--report-dir", root + "/reports-disabled")
+        var sLines = mutantSchemataLines(disabled.stdout)
+        runAssertEvidence(sLines.size == 1 && sLines.get(0).startsWith("mutantSchemata=disabled: "), disabled.stdout + disabled.stderr)
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "mutant schemata verifies partial test prefixes without mutation before accepting a kill", "mutant-schemata", "check-run-a" {
+    var root = runProjectCopy()
+    assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass State {\n    static Bool ready = false\n}\nclass Calc {\n    Int seed(Int a) { State.ready = true; return a + 1 }\n    Bool isReady() { return State.ready }\n    Int keep(Int a) {\n        var unused = a + 1\n        return a\n    }\n    Int doubled(Int a) { return a + a }\n}\n"))
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"first sets state\" {\n    var c = new Calc()\n    assert(c.seed(1) == 2)\n}\ntest \"second depends on first\" {\n    var c = new Calc()\n    assert(c.isReady())\n    assert(c.keep(3) == 3)\n    assert(c.doubled(3) == 6)\n}\n"))
+    realKofConfig(root, 120000, 600000)
+    try {
+        var reference = runComparedSchemata(root, "off", "3d4e5f6a-7b8c-4d9e-0f1a-2b3c4d5e6f7a")
+        runAssertEvidence(reference.exitCode == 1, "reference exit " + reference.exitCode + ": " + reference.stdout)
+        mutantSchemata(root, "true")
+
+        var schemataRun = runComparedSchemata(root, "on", "3d4e5f6a-7b8c-4d9e-0f1a-2b3c4d5e6f7a")
+
+        runAssertEvidence(json.encode(schemataRun.warmLines) == "[\"mutantSchemata=ready\"]", "" + schemataRun.warmLines + "\n" + schemataRun.stdout)
+        runAssertEvidence(json.encode(schemataRun.states) == json.encode(reference.states), json.encode(schemataRun.states) + "\nreference:\n" + json.encode(reference.states))
+        runAssertEvidence(schemataRun.exitCode == 1, schemataRun.stdout)
+        var onReport = readRun(reportPathFromDir(root + "/reports-on"))
+        var sawSeedSchemata = false
+        var sawKeepSurvived = false
+        var sawDoubledFallback = false
+        for (var mutant in onReport.mutants) {
+            if (mutant.location.line == 6 && mutant.status == "Killed" && mutant.evidence.contains("mutant schemata")) { sawSeedSchemata = true }
+            if (mutant.location.line == 9 && mutant.status == "Survived") { sawKeepSurvived = true }
+            if (mutant.location.line == 12 && mutant.status == "Killed" && mutant.evidence.contains("-test.stdout")) { sawDoubledFallback = true }
+        }
+        runAssertEvidence(sawSeedSchemata, "expected seed (0-prefix) killed by mutant schemata: " + json.encode(onReport.mutants))
+        runAssertEvidence(sawKeepSurvived, "expected keep to stay Survived (no false kill): " + json.encode(onReport.mutants))
+        runAssertEvidence(sawDoubledFallback, "expected doubled (unsafe partial group) killed via fallback: " + json.encode(onReport.mutants))
+    } finally { assert(Directory(root).delete()) }
+}
+
 String reportPathFromDir(String reportsDir) {
     var result = process.run("bash", "-c", "ls \"$1\"/*/*/report.json | head -n1", "bash", reportsDir)
     return result.stdout.trim()
