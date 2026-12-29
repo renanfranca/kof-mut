@@ -135,6 +135,7 @@ class SchemataRunner {
     Int expectedTests
     List<String> jvmFlags
     List<String> testNames
+    List<String> invalidBytecodeSites
     Map<String, SchemataActiveSite> siteByMutantId = mapOf()
     Map<Int, String> coverageBySwitchId = mapOf()
     Map<String, Bool> safePrefixes = mapOf()
@@ -154,6 +155,7 @@ class SchemataRunner {
         expectedTests = baselineTests
         jvmFlags = reply.jvmFlags
         testNames = reply.testNames
+        invalidBytecodeSites = reply.invalidBytecodeSites
         resources = owner
         entries = snapshot
         coverageBySwitchId = coverage
@@ -427,6 +429,40 @@ Map<Int, String> loadSchemataCoverage(String covFile) {
     return coverage
 }
 
+Int locationsShownInExclusionLine() { return 3 }
+
+String schemataExclusionLine(List<String> siteLocations) {
+    var distinct: List<String> = listOf()
+    for (var location in siteLocations) { if (!distinct.contains(location)) { distinct.add(location) } }
+    var shown = ""
+    for (var i = 0; i < distinct.size && i < locationsShownInExclusionLine(); i++) {
+        if (i > 0) { shown = shown + ", " }
+        shown = shown + distinct.get(i)
+    }
+    if (distinct.size > locationsShownInExclusionLine()) { shown = shown + ", ..." }
+    return "mutantSchemataExcluded=" + siteLocations.size + " (" + shown + ")"
+}
+
+String withoutVerifierDump(String cause) {
+    var dump = cause.indexOf(" Current Frame:")
+    if (dump < 0) { return cause }
+    return cause.substring(0, dump)
+}
+
+String pass0FailureCause(String reply, String workerLog) {
+    var errorPrefix = "@@KM@@ ERR "
+    if (reply.startsWith(errorPrefix)) { return withoutVerifierDump(reply.substring(errorPrefix.length())) + "; log: " + workerLog }
+    return "worker exited without a reply; logs: " + workerLog + " and " + workerLog + ".err"
+}
+
+String firstPass0Failure(String reply, Int failed) {
+    if (failed == 0) { return "" }
+    var fields = reply.split(" ")
+    var cause = ""
+    for (var i = 5; i < fields.length; i++) { cause = cause + " " + fields[i] }
+    return "; first failure:" + withoutVerifierDump(cause)
+}
+
 SchemataPrepared prepareSchemataRunner(RunConfig config, List<InputEntry> entries, List<String> scope, List<MutantResult> candidates, Int expectedTests, Int maxParallel, String temporary, String logs, Long start, RunResources resources) {
     if (config.testRoots.size != 1) { return SchemataPrepared(null, "exactly one testRoots item is required", 0, 0, listOf()) }
     if (candidates.size == 0) { return SchemataPrepared(null, "no candidates to evaluate", 0, 0, listOf()) }
@@ -498,7 +534,7 @@ SchemataPrepared prepareSchemataRunner(RunConfig config, List<InputEntry> entrie
                 tempRunner.retire(worker)
                 if (File(worker.cwd).exists()) { resources.removeVariant(worker.cwd) }
                 if (File(outputDir).exists()) { resources.removeVariant(outputDir) }
-                return SchemataPrepared(null, "pass 0 failed: " + pass0Reply, compileNanos, pass0Nanos, reply.excludedFiles)
+                return SchemataPrepared(null, "pass 0 failed: " + pass0FailureCause(pass0Reply, worker.logPath), compileNanos, pass0Nanos, reply.excludedFiles)
             }
             var fields = pass0Reply.split(" ")
             var total = fields[2].toInt()
@@ -508,7 +544,7 @@ SchemataPrepared prepareSchemataRunner(RunConfig config, List<InputEntry> entrie
                 tempRunner.retire(worker)
                 if (File(worker.cwd).exists()) { resources.removeVariant(worker.cwd) }
                 if (File(outputDir).exists()) { resources.removeVariant(outputDir) }
-                return SchemataPrepared(null, "pass 0 mismatch: " + failed + " failed of " + total + " tests (baseline " + expectedTests + ")", compileNanos, pass0Nanos, reply.excludedFiles)
+                return SchemataPrepared(null, "pass 0 mismatch: " + failed + " failed of " + total + " tests (baseline " + expectedTests + ")" + firstPass0Failure(pass0Reply, failed), compileNanos, pass0Nanos, reply.excludedFiles)
             }
             var coverage = loadSchemataCoverage(covFile)
             var runner = new SchemataRunner(maxParallel, temporary, outputDir, logs, reply, expectedTests, resources, entries, coverage)

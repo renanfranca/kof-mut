@@ -1,0 +1,115 @@
+package kofmut
+
+import java.lang.Class
+import java.lang.classfile.ClassFile
+import java.lang.classfile.ClassModel
+import java.lang.classfile.CodeModel
+import java.lang.classfile.MethodModel
+import java.lang.classfile.instruction.ConstantInstruction
+import java.lang.classfile.instruction.InvokeInstruction
+import java.lang.reflect.Array
+import java.net.URLClassLoader
+import java.nio.file.Files
+import java.nio.file.Path
+
+record InvalidSchemataMethod(String message, List<Int> switchIds)
+
+String schemataSwitchOwner() { return "kofmut_schemata/KofMutSwitch" }
+
+List<Path> compiledClassFiles(String output) {
+    var stream = Files.walk(new java.io.File(output).toPath())
+    var compiled: List<Path> = listOf()
+    try {
+        var iterator = stream.iterator()
+        while (iterator.hasNext()) {
+            var path = iterator.next() as Path
+            if (path.toString().endsWith(".class")) { compiled.add(path) }
+        }
+    } finally { stream.close() }
+    return compiled
+}
+
+List<Int> switchIdsInMethod(MethodModel method) {
+    var ids: List<Int> = listOf()
+    var code = method.code()
+    if (!code.isPresent()) { return ids }
+    var latest = ""
+    var previous = ""
+    var elements = (code.get() as CodeModel).elementList().iterator()
+    while (elements.hasNext()) {
+        var element: Object = elements.next()
+        if (element instanceof ConstantInstruction) {
+            previous = latest
+            latest = "" + (element as ConstantInstruction).constantValue()
+        } else if (element instanceof InvokeInstruction) {
+            var call = element as InvokeInstruction
+            if (call.owner().asInternalName() == schemataSwitchOwner()) {
+                var id = latest
+                if (call.name().stringValue() == "boolLit") { id = previous }
+                ids.add(id.toInt())
+            }
+        }
+    }
+    return ids
+}
+
+Map<String, List<Int>> switchIdsByMethodLocation(ClassModel model) {
+    var idsByLocation: Map<String, List<Int>> = mapOf()
+    if (model.thisClass().asInternalName() == schemataSwitchOwner()) { return idsByLocation }
+    var methods = model.methods().iterator()
+    while (methods.hasNext()) {
+        var method = methods.next() as MethodModel
+        var ids = switchIdsInMethod(method)
+        if (ids.size > 0) {
+            var location = model.thisClass().asInternalName() + "::" + method.methodName().stringValue() + "("
+            var known = idsByLocation.getOrDefault(location, listOf())
+            for (var id in ids) { known.add(id) }
+            idsByLocation.put(location, known)
+        }
+    }
+    return idsByLocation
+}
+
+Object invokeStaticFactory(Class owner, String name, Class parameterType, Object argument) {
+    var parameterTypes = new Class[1]
+    parameterTypes[0] = parameterType
+    var arguments = new Object[1]
+    arguments[0] = argument
+    return owner.getMethod(name, parameterTypes).invoke(null, arguments) as Object
+}
+
+ClassFile schemataBytecodeVerifier(URLClassLoader classes) {
+    var resolverType = Class.forName("java.lang.classfile.ClassHierarchyResolver")
+    var resolver = invokeStaticFactory(resolverType, "ofResourceParsing", Class.forName("java.lang.ClassLoader"), classes)
+    var resolverOption = invokeStaticFactory(Class.forName("java.lang.classfile.ClassFile$ClassHierarchyResolverOption"), "of", resolverType, resolver)
+    var options = Array.newInstance(Class.forName("java.lang.classfile.ClassFile$Option"), 1)
+    Array.set(options, 0, resolverOption)
+    return invokeStaticFactory(Class.forName("java.lang.classfile.ClassFile"), "of", options.getClass(), options) as ClassFile
+}
+
+List<InvalidSchemataMethod> invalidSchemataMethods(String output) {
+    var runtime = openRuntimeParent()
+    var classes = openSuiteLoader(output, runtime)
+    try {
+        var invalid: List<InvalidSchemataMethod> = listOf()
+        var verifier = schemataBytecodeVerifier(classes)
+        for (var path in compiledClassFiles(output)) {
+            var model = verifier.parse(path)
+            var idsByLocation = switchIdsByMethodLocation(model)
+            if (idsByLocation.size > 0) {
+                var errors = verifier.verify(model).iterator()
+                while (errors.hasNext()) {
+                    var error = errors.next()
+                    var message = "" + error
+                    for (var location in idsByLocation.keys()) {
+                        if (message.contains(location)) { invalid.add(InvalidSchemataMethod(message, idsByLocation.getOrDefault(location, listOf()))) }
+                    }
+                }
+            }
+        }
+        return invalid
+    } finally {
+        classes.close()
+        runtime.close()
+    }
+}

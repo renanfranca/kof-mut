@@ -3046,6 +3046,28 @@ test "mutant schemata compiles and kills grouping parenthesis expressions", "mut
     } finally { assert(Directory(root).delete()) }
 }
 
+test "mutant schemata kills Double and Long arithmetic kept in locals and fields", "mutant-schemata", "check-run-b" {
+    var root = runProjectCopy()
+    assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    Double shake = 0.0\n    Double flash = 0.0\n    Double same(Double value) { return value }\n    void shakeScene(Int force) {\n        var strength = math.min(force, 14) * 0.6\n        shake = same(strength)\n        flash = force / 2.0\n    }\n    Long doubled(Long ticks) {\n        var next = ticks + 1\n        return next + next\n    }\n}\n"))
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"wide\" {\n    var c = new Calc()\n    c.shakeScene(10)\n    assert(c.shake == 6.0)\n    assert(c.flash == 5.0)\n    assert(c.doubled(3) == 8)\n}\n"))
+    realKofConfig(root, 120000, 600000)
+    try {
+        var reference = runComparedSchemata(root, "off", "5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c")
+        runAssertEvidence(reference.exitCode == 0, "reference exit " + reference.exitCode + ": " + reference.stdout)
+        mutantSchemata(root, "true")
+
+        var schemataRun = runComparedSchemata(root, "on", "5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c")
+
+        runAssertEvidence(json.encode(schemataRun.warmLines) == "[\"mutantSchemata=ready\"]", "" + schemataRun.warmLines + "\n" + schemataRun.stdout)
+        runAssertEvidence(json.encode(schemataRun.states) == json.encode(reference.states), json.encode(schemataRun.states) + "\nreference:\n" + json.encode(reference.states))
+        var onReport = readRun(reportPathFromDir(root + "/reports-on"))
+        runAssertEvidence(onReport.mutants.size == 4, json.encode(onReport.mutants))
+        for (var mutant in onReport.mutants) {
+            runAssertEvidence(mutant.status == "Killed" && mutant.evidence.contains("mutant schemata"), mutant.id + ": " + mutant.status + " " + mutant.evidence)
+        }
+    } finally { assert(Directory(root).delete()) }
+}
+
 test "mutant schemata isolates a file that fails schemata compilation and reports partial status", "mutant-schemata", "check-run-b" {
     var root = runProjectCopy()
     assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    Int sum(Int a, Int b) { return a + b }\n}\n"))

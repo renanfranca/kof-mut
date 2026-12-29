@@ -13,7 +13,7 @@ import dev.kof.compiler.Target
 
 record SchemataActiveSite(Int switchId, String id, String file, Int line, Int column, Int offset, Int length, String original, String replacement)
 record SchemataCompileRequest(String project, String testRoot, String switchRoot, String output, String response, List<String> scopeFiles)
-record SchemataCompileReply(Bool success, String mainClass, String diagnostics, List<SchemataActiveSite> sites, List<String> excludedIds, List<String> excludedFiles, List<String> testNames, List<String> jvmFlags, Int maxSwitchId)
+record SchemataCompileReply(Bool success, String mainClass, String diagnostics, List<SchemataActiveSite> sites, List<String> excludedIds, List<String> excludedFiles, List<String> testNames, List<String> jvmFlags, Int maxSwitchId, List<String> invalidBytecodeSites)
 
 Path schemataPath(String path) { return new java.io.File(path).toPath() }
 
@@ -116,6 +116,23 @@ List<String> rewriteSchemataProject(SchemataCompileRequest request, List<String>
     return errors
 }
 
+String excludeSitesWithInvalidBytecode(String output, Map<Int, SchemataActiveSite> siteBySwitchId, List<String> excludedIds, List<String> invalidBytecodeSites) {
+    var evidence = ""
+    for (var method in invalidSchemataMethods(output)) {
+        for (var switchId in method.switchIds) {
+            var site = siteBySwitchId.get(switchId)
+            if (site != null && !excludedIds.contains(site.id)) {
+                excludedIds.add(site.id)
+                invalidBytecodeSites.add(site.file + ":" + site.line)
+                var line = site.file + ":" + site.line + ": mutant excluded from schemata, invalid bytecode: " + method.message
+                System.err.println("kof-mut schemata: " + line)
+                evidence = evidence + line + "\n"
+            }
+        }
+    }
+    return evidence
+}
+
 SchemataCompileReply compileSchemataRequest(SchemataCompileRequest request) {
     var originals: Map<String, String> = mapOf()
     for (var relPath in request.scopeFiles) {
@@ -123,6 +140,7 @@ SchemataCompileReply compileSchemataRequest(SchemataCompileRequest request) {
     }
     var excludedIds: List<String> = listOf()
     var excludedFiles: List<String> = listOf()
+    var invalidBytecodeSites: List<String> = listOf()
     var lastDiagnostics = ""
     var iteration = 0
     var maxIterations = 32 + request.scopeFiles.size
@@ -137,10 +155,10 @@ SchemataCompileReply compileSchemataRequest(SchemataCompileRequest request) {
                 if (message != "") { message = message + "; " }
                 message = message + err
             }
-            return SchemataCompileReply(false, "", message, listOf(), excludedIds, excludedFiles, listOf(), listOf(), 0)
+            return SchemataCompileReply(false, "", message, listOf(), excludedIds, excludedFiles, listOf(), listOf(), 0, invalidBytecodeSites)
         }
         if (activeSites.size == 0) {
-            return SchemataCompileReply(false, "", "no active schemata sites remain after exclusions: " + lastDiagnostics, listOf(), excludedIds, excludedFiles, listOf(), listOf(), 0)
+            return SchemataCompileReply(false, "", "no active schemata sites remain after exclusions: " + lastDiagnostics, listOf(), excludedIds, excludedFiles, listOf(), listOf(), 0, invalidBytecodeSites)
         }
         var maxSwitchId = 0
         var siteBySwitchId: Map<Int, SchemataActiveSite> = mapOf()
@@ -150,7 +168,7 @@ SchemataCompileReply compileSchemataRequest(SchemataCompileRequest request) {
         }
         removeSchemataDirectory(request.output)
         if (!new java.io.File(request.output).mkdirs()) {
-            return SchemataCompileReply(false, "", "cannot create schemata output directory", listOf(), excludedIds, excludedFiles, listOf(), listOf(), maxSwitchId)
+            return SchemataCompileReply(false, "", "cannot create schemata output directory", listOf(), excludedIds, excludedFiles, listOf(), listOf(), maxSwitchId, invalidBytecodeSites)
         }
         var project = schemataPath(request.project)
         var config = KofProjectConfig.load(project)
@@ -167,9 +185,14 @@ SchemataCompileReply compileSchemataRequest(SchemataCompileRequest request) {
         if (result.success()) {
             var mainClass = warmMainClass(request.output)
             if (mainClass == "") {
-                return SchemataCompileReply(false, "", "schemata build produced no main class", activeSites, excludedIds, excludedFiles, listOf(), listOf(), maxSwitchId)
+                return SchemataCompileReply(false, "", "schemata build produced no main class", activeSites, excludedIds, excludedFiles, listOf(), listOf(), maxSwitchId, invalidBytecodeSites)
             }
-            return SchemataCompileReply(true, mainClass, "", activeSites, excludedIds, excludedFiles, orderedDiscoveredTestNames(driver), capturedTestJvmFlags(), maxSwitchId)
+            var invalidEvidence = excludeSitesWithInvalidBytecode(request.output, siteBySwitchId, excludedIds, invalidBytecodeSites)
+            if (invalidEvidence != "") {
+                lastDiagnostics = invalidEvidence
+                continue
+            }
+            return SchemataCompileReply(true, mainClass, "", activeSites, excludedIds, excludedFiles, orderedDiscoveredTestNames(driver), capturedTestJvmFlags(), maxSwitchId, invalidBytecodeSites)
         }
         var diagText = ""
         var newlyExcluded = 0
@@ -203,16 +226,16 @@ SchemataCompileReply compileSchemataRequest(SchemataCompileRequest request) {
                     System.err.println("kof-mut schemata: excluding file " + failedFile + " after compilation errors")
                 }
             } else {
-                return SchemataCompileReply(false, "", diagText, activeSites, excludedIds, excludedFiles, listOf(), listOf(), maxSwitchId)
+                return SchemataCompileReply(false, "", diagText, activeSites, excludedIds, excludedFiles, listOf(), listOf(), maxSwitchId, invalidBytecodeSites)
             }
         }
     }
-    return SchemataCompileReply(false, "", "exceeded schemata site exclusion limit: " + lastDiagnostics, listOf(), excludedIds, excludedFiles, listOf(), listOf(), 0)
+    return SchemataCompileReply(false, "", "exceeded schemata site exclusion limit: " + lastDiagnostics, listOf(), excludedIds, excludedFiles, listOf(), listOf(), 0, invalidBytecodeSites)
 }
 
 SchemataCompileReply answerSchemataCompile(SchemataCompileRequest request) {
     try { return compileSchemataRequest(request) }
-    catch (Exception error) { return SchemataCompileReply(false, "", "schemata compiler exception: " + error.toString(), listOf(), listOf(), listOf(), listOf(), listOf(), 0) }
+    catch (Exception error) { return SchemataCompileReply(false, "", "schemata compiler exception: " + error.toString(), listOf(), listOf(), listOf(), listOf(), listOf(), 0, listOf()) }
 }
 
 class SchemataCompilerEntry {
