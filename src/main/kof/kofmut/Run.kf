@@ -427,6 +427,8 @@ class MutationRun {
             if (excludedFiles.size != 1) { countLabel = "" + excludedFiles.size + " files" }
             println("mutantSchemata=partial (excluded " + countLabel + ": " + singleLine(joined) + ")")
         }
+        var active = schemata
+        if (active != null && active.invalidBytecodeSites.size > 0) { println(singleLine(schemataExclusionLine(active.invalidBytecodeSites))) }
         System.out.flush()
     }
 

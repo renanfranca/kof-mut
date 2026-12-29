@@ -1,6 +1,9 @@
 package kofmut
 
 import kofmut.launch.CompatibilityContracts
+import java.lang.System
+import java.nio.file.Files
+import java.util.HexFormat
 
 binaryTokenLocation() {
     var source = "Bool less(Int a, Int b) { return a < b }"
@@ -381,7 +384,66 @@ schemataPreservesGroupingParenthesesAndUntouchedChains() {
     println("PASS schemata: grouping parentheses and untouched logical chains stay balanced")
 }
 
+schemataKeepsWideArithmeticOutOfDirectLocalStores() {
+    var source = "Double scaled(Int n) { var strength = n * 0.6 return strength }"
+
+    var result = rewriteSchemataSource(source, "Wide.kf", 1, listOf())
+
+    assert(result.errors.size == 0)
+    assert(result.rewritten.contains("var strength = ((if (KofMutSwitch.is(1)) ((n) / (0.6)) else ((n) * (0.6))) * 1)"))
+    assert(scanSource(result.rewritten, "Wide.kf").errors.size == 0)
+    println("PASS schemata: mutated arithmetic never stores an if-expression temporary directly")
+}
+
+schemataReportsInvalidBytecodeByMutantAndByWorkerReply() {
+    var root = process.run("mktemp", "-d").stdout.trim()
+    try {
+        assert(Directory(root + "/project/tests").createDirectories())
+        assert(File(root + "/project/kof.toml").writeText("[sources]\napp = \"src\"\ntest = \"tests\"\n"))
+        assert(Directory(root + "/project/src/math").createDirectories())
+        assert(File(root + "/project/src/math/Calc.kf").writeText("package math\nclass Calc {\n    static Int kept(Int a) { if (a > 1) { return a } return 7 }\n    static Int other(Int a) { return a - 1 }\n}\n"))
+        assert(File(root + "/project/tests/Suite.kf").writeText("import math.Calc\ntest \"kept\" { assert(Calc.kept(3) == 3) assert(Calc.other(3) == 2) }\n"))
+        var output = root + "/output"
+        var reply = compileSchemataRequest(SchemataCompileRequest(root + "/project", root + "/project/tests", root + "/switch", output, root + "/reply.json", listOf("src/math/Calc.kf")))
+        if (!reply.success) { println(reply.diagnostics); assert(false) }
+        assert(reply.sites.size == 2)
+        assert(invalidSchemataMethods(output).size == 0)
+        corruptIntReturnOfFirstParameter(output + "/math/Calc.class")
+
+        var invalid = invalidSchemataMethods(output)
+
+        assert(invalid.size == 1)
+        assert(invalid.get(0).message.contains("math/Calc::kept("))
+        assert(json.encode(invalid.get(0).switchIds) == "[1]")
+        var worker = process.run("bash", "-c", "echo \"PASS0 $1/coverage.tsv 2\" | \"$2\" -cp \"$3\" kofmut.SchemataWorkerEntry --out \"$1/output\" --main \"$4\" --log \"$1/worker.log\"", "bash", root, System.getProperty("java.home") + "/bin/java", System.getProperty("java.class.path"), reply.mainClass)
+        var cause = pass0FailureCause("@@EOF@@", root + "/worker.log")
+        assert(cause.contains(root + "/worker.log") && !cause.contains("@@"))
+        if (!worker.stdout.contains("VerifyError") || !worker.stdout.contains("math/Calc.kept(")) { println(worker.stdout + worker.stderr); assert(false) }
+        var failure = firstPass0Failure(worker.stdout.trim(), 1)
+        assert(failure.contains("math/Calc.kept(") && !failure.contains("Current Frame"))
+    } finally { process.run("rm", "-r", root) }
+    println("PASS schemata: invalid bytecode names its method and only the mutants inside it")
+}
+
+void corruptIntReturnOfFirstParameter(String classFile) {
+    var path = new java.io.File(classFile).toPath()
+    var spacedHex = HexFormat.ofDelimiter(" ")
+    var original = spacedHex.formatHex(Files.readAllBytes(path))
+    var corrupted = original.replace("1a ac", "2a ac")
+    assert(corrupted != original)
+    Files.write(path, spacedHex.parseHex(corrupted))
+}
+
+schemataExclusionLineCountsMutantsAndNamesUpToThreeLocations() {
+    assert(schemataExclusionLine(listOf("a.kf:5", "a.kf:5")) == "mutantSchemataExcluded=2 (a.kf:5)")
+    assert(schemataExclusionLine(listOf("a.kf:5", "a.kf:5", "a.kf:7", "b.kf:1", "b.kf:2")) == "mutantSchemataExcluded=5 (a.kf:5, a.kf:7, b.kf:1, ...)")
+    println("PASS schemata: the exclusion line counts mutants and names up to three locations")
+}
+
 main() {
+    schemataExclusionLineCountsMutantsAndNamesUpToThreeLocations()
+    schemataKeepsWideArithmeticOutOfDirectLocalStores()
+    schemataReportsInvalidBytecodeByMutantAndByWorkerReply()
     schemataRewritesAllFamiliesAndExcludesText()
     schemataFlattensLogicalChainsWithRawPrecedence()
     schemataRespectsExclusionsAndLeavesUnchangedFileWithoutImport()

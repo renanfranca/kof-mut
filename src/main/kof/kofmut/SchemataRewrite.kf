@@ -61,6 +61,8 @@ String schemataSwitchSource(Int maxId) {
     return "package kofmut_schemata\n\nclass KofMutSwitch {\n    static Int active = 0\n    static Bool recording = false\n    static Bool[] hits = new Bool[" + size + "]\n\n    static Bool is(Int id) {\n        if (recording && id >= 0 && id < hits.length) { hits[id] = true }\n        return active == id\n    }\n\n    static Bool boolLit(Int id, Bool orig) {\n        if (is(id)) { return !orig }\n        return orig\n    }\n}\n"
 }
 
+String withoutWideTemporaryAlias(String numericIfExpression) { return "(" + numericIfExpression + " * 1)" }
+
 class SchemataCollector {
     String source
     String file
@@ -750,6 +752,7 @@ class SchemataCollector {
                         var rewLeft = applyLocalReplacements(left.start, left.end, leftEdits)
                         var rewRight = applyLocalReplacements(right.start, right.end, rightEdits)
                         var expr = "(if (KofMutSwitch.is(" + id + ")) ((" + origLeft + ") " + replacement + " (" + origRight + ")) else ((" + rewLeft + ") " + expression.operator() + " (" + rewRight + ")))"
+                        if (familyFor(expression.operator()) == "arithmetic") { expr = withoutWideTemporaryAlias(expr) }
                         sink.add(SchemataReplacement(exprStart, exprEnd, expr))
                         return SchemataSpan(exprStart, exprEnd, isText)
                     }
