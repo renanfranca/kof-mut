@@ -102,7 +102,7 @@ fi
 if [[ "$mutant" == true ]]; then
     if [[ "$mode:$phase" == timeout:test ]]; then
         : "${KOF_MUT_OBSERVATIONS:?}"
-        (trap '' TERM; printf '%s\n' "$BASHPID" > "$KOF_MUT_OBSERVATIONS/child.pid"; exec sleep 120) &
+        (trap '' TERM; printf '%s\n' "$BASHPID" > "$KOF_MUT_OBSERVATIONS/child.pid"; exec sleep 3600) &
         descendant=$!
         printf '%s\n' "$BASHPID" > "$KOF_MUT_OBSERVATIONS/parent.pid"
         while [[ ! -s "$KOF_MUT_OBSERVATIONS/child.pid" ]]; do sleep 0.01; done

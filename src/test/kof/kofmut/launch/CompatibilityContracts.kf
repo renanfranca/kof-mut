@@ -7,6 +7,7 @@ class CompatibilityContracts {
     static void run() {
         var base = Files.createTempDirectory("kofmut-contracts-").toString()
         println("compatibility contract fixture: " + base)
+        preparationLimits()
         var fixture = new CompatibilityFixture(base)
         contentIdentity(fixture)
         approvalDecision(fixture)
@@ -55,6 +56,19 @@ void contractRewriteKeepingTimestamp(String path, String text) {
     var time = Files.getLastModifiedTime(file)
     contractWrite(path, text)
     var kept = Files.setLastModifiedTime(file, time)
+}
+
+void preparationLimits() {
+    assert(preparationLimitMs() == 600000 && preparationCommandLimitMs() == 200000, "expected: documented preparation limits")
+    var launcher = File("scripts/launch").readText()
+    var bootstrap = File("scripts/bootstrap/Launch.kf").readText()
+    assert(launcher != null && bootstrap != null, "expected: launcher sources readable")
+    if (launcher != null && bootstrap != null) {
+        assert(launcher.contains("KOF_MUT_PREPARATION_LIMIT_MS=" + preparationLimitMs() + "\n"), "expected: launcher and preparation share the total limit")
+        assert(launcher.contains("KOF_MUT_PREPARATION_COMMAND_LIMIT_MS=" + preparationCommandLimitMs() + "\n"), "expected: launcher and preparation share the command limit")
+        assert(bootstrap.contains("\"--kill-after=2\", \"" + preparationCommandLimitMs() / 1000 + "\""), "expected: bootstrap compilation uses the command limit")
+    }
+    println("PASS compatibility: launcher, bootstrap and preparation use the documented limits")
 }
 
 void contentIdentity(CompatibilityFixture fixture) {

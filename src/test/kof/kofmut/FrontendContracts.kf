@@ -1,6 +1,8 @@
 package kofmut
 
 import kofmut.launch.CompatibilityContracts
+import java.lang.Process
+import java.lang.ProcessBuilder
 import java.lang.System
 import java.nio.file.Files
 import java.util.HexFormat
@@ -440,7 +442,45 @@ schemataExclusionLineCountsMutantsAndNamesUpToThreeLocations() {
     println("PASS schemata: the exclusion line counts mutants and names up to three locations")
 }
 
+class SurvivingProcessGroups extends ProcessGroups {
+    Long clock = 0
+    Int kills = 0
+
+    override Long now() { return clock }
+    override void pause(Long milliseconds) { clock = clock + milliseconds * 1000000 }
+    override void kill(Process child) { kills = kills + 1 }
+    override void awaitExit(Process child, Long milliseconds) { pause(milliseconds) }
+    override Bool active(Process child) { return true }
+}
+
+everyCleanupCallerSharesOneDeadline() {
+    var groups = new SurvivingProcessGroups()
+    var resources = new RunResources()
+    resources.processGroups = groups
+    var argv = new String[2]
+    argv[0] = "/bin/sleep"; argv[1] = "600"
+    var children: List<Process> = listOf()
+    try {
+        for (var i = 0; i < 4; i++) {
+            var started = resources.startCommand(new ProcessBuilder(argv), 600000, System.nanoTime(), 0)
+            var child = started.child
+            assert(child != null)
+            if (child != null) { children.add(child) }
+        }
+        for (var caller = 0; caller < 3; caller++) {
+            var failure = ""
+            try { resources.stopCommands(false) } catch (Exception error) { failure = error.toString() }
+            assert(failure.contains("Cannot confirm process group cleanup"))
+            if (groups.clock != 2000000000) { println("cleanup clock after caller " + caller + ": " + groups.clock) }
+            assert(groups.clock == 2000000000, "a later cleanup caller must not extend the shared deadline")
+        }
+        assert(groups.kills == 12, "every caller must signal every surviving group")
+    } finally { for (var child in children) { child.destroyForcibly() } }
+    println("PASS resources: every cleanup caller shares one deadline")
+}
+
 main() {
+    everyCleanupCallerSharesOneDeadline()
     schemataExclusionLineCountsMutantsAndNamesUpToThreeLocations()
     schemataKeepsWideArithmeticOutOfDirectLocalStores()
     schemataReportsInvalidBytecodeByMutantAndByWorkerReply()
