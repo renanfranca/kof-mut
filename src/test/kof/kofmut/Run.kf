@@ -1073,9 +1073,9 @@ test "INT and TERM clean their execution while a simultaneous run remains active
     } finally { assert(Directory(root).delete()) }
 }
 
-String signalsConfirmedSlowly(String root) {
+String signalsConfirmedSlowly(String root, Int seconds) {
     assert(Directory(root + "/tools").createDirectories())
-    assert(File(root + "/tools/kill").writeText("#!/usr/bin/env bash\n/usr/bin/kill \"$@\"\nstatus=$?\n/bin/sleep 4\nexit \"$status\"\n"))
+    assert(File(root + "/tools/kill").writeText("#!/usr/bin/env bash\n/usr/bin/kill \"$@\"\nstatus=$?\n/bin/sleep " + seconds + "\nexit \"$status\"\n"))
     assert(process.run("chmod", "+x", root + "/tools/kill").exitCode == 0)
     return root + "/tools:" + System.getenv("PATH")
 }
@@ -1086,7 +1086,7 @@ test "INT and TERM let a slow cleanup finish before the launcher forces the exit
     try {
         for (var signal in listOf("INT", "TERM")) {
             var log = root + "/slow-" + signal
-            var child = startRunPath(root, log, root + "/artifacts", signalsConfirmedSlowly(root))
+            var child = startRunPath(root, log, root + "/artifacts", signalsConfirmedSlowly(root, 4))
             try {
                 waitReady(log + "/ready")
 
@@ -1100,6 +1100,39 @@ test "INT and TERM let a slow cleanup finish before the launcher forces the exit
             } finally {
                 child.destroyForcibly()
                 var killed = process.run("kill", "-KILL", "--", "-" + reportText(log + "/parent.pid").trim())
+            }
+        }
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "a repeated INT or TERM forces the exit while an immediate duplicate still waits for the cleanup", "m3", "slow-cleanup", "check-run-b" {
+    var root = runProjectCopy()
+    prepareControlled(root, "baseline-check", hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
+    try {
+        for (var forced in listOf(false, true)) {
+            for (var signal in listOf("INT", "TERM")) {
+                var log = root + "/repeated-" + signal + "-" + forced
+                var cleanupSeconds = 4
+                if (forced) { cleanupSeconds = 25 }
+                var child = startRunPath(root, log, root + "/artifacts", signalsConfirmedSlowly(root, cleanupSeconds))
+                try {
+                    waitReady(log + "/ready")
+                    var sandbox = new java.io.File(reportText(log + "/cwd").trim()).getParent()
+
+                    assert(process.run("kill", "-" + signal, "" + child.pid()).exitCode == 0)
+                    if (forced) { Thread.sleep(1000 as Long) }
+                    assert(process.run("kill", "-" + signal, "" + child.pid()).exitCode == 0)
+
+                    assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
+                    var expected = 130
+                    if (signal == "TERM") { expected = 143 }
+                    assert(child.exitValue() == expected)
+                    assert(File(sandbox).exists() == forced, "only a forced exit leaves the execution sandbox")
+                    if (forced) { assert(Directory(sandbox).delete()) }
+                } finally {
+                    child.destroyForcibly()
+                    var killed = process.run("kill", "-KILL", "--", "-" + reportText(log + "/parent.pid").trim())
+                }
             }
         }
     } finally { assert(Directory(root).delete()) }
