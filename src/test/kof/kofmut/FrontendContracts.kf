@@ -453,33 +453,54 @@ class SurvivingProcessGroups extends ProcessGroups {
     override Bool active(Process child) { return true }
 }
 
+List<Process> startSleepers(RunResources resources, Int count) {
+    var argv = new String[2]
+    argv[0] = "/bin/sleep"; argv[1] = "600"
+    var children: List<Process> = listOf()
+    for (var i = 0; i < count; i++) {
+        var child = resources.startCommand(new ProcessBuilder(argv), 600000, System.nanoTime(), 0).child
+        assert(child != null)
+        if (child != null) { children.add(child) }
+    }
+    return children
+}
+
+void stopCommandsKeepsClockAt(RunResources resources, SurvivingProcessGroups groups, Long expected) {
+    var failure = ""
+    try { resources.stopCommands(false) } catch (Exception error) { failure = error.toString() }
+    assert(failure.contains("Cannot confirm process group cleanup"))
+    if (groups.clock != expected) { println("cleanup clock: " + groups.clock + "; expected " + expected) }
+    assert(groups.clock == expected, "a later cleanup caller must not extend the shared deadline")
+}
+
 everyCleanupCallerSharesOneDeadline() {
     var groups = new SurvivingProcessGroups()
     var resources = new RunResources()
     resources.processGroups = groups
-    var argv = new String[2]
-    argv[0] = "/bin/sleep"; argv[1] = "600"
-    var children: List<Process> = listOf()
+    var children = startSleepers(resources, 4)
     try {
-        for (var i = 0; i < 4; i++) {
-            var started = resources.startCommand(new ProcessBuilder(argv), 600000, System.nanoTime(), 0)
-            var child = started.child
-            assert(child != null)
-            if (child != null) { children.add(child) }
-        }
-        for (var caller = 0; caller < 3; caller++) {
-            var failure = ""
-            try { resources.stopCommands(false) } catch (Exception error) { failure = error.toString() }
-            assert(failure.contains("Cannot confirm process group cleanup"))
-            if (groups.clock != 2000000000) { println("cleanup clock after caller " + caller + ": " + groups.clock) }
-            assert(groups.clock == 2000000000, "a later cleanup caller must not extend the shared deadline")
-        }
+        for (var caller = 0; caller < 3; caller++) { stopCommandsKeepsClockAt(resources, groups, 2000000000) }
         assert(groups.kills == 12, "every caller must signal every surviving group")
     } finally { for (var child in children) { child.destroyForcibly() } }
     println("PASS resources: every cleanup caller shares one deadline")
 }
 
+laterCleanupInheritsTheDeadlineOfAFailedCommandCleanup() {
+    var groups = new SurvivingProcessGroups()
+    var resources = new RunResources()
+    resources.processGroups = groups
+    var children = startSleepers(resources, 2)
+    try {
+        var failure = ""
+        try { resources.retire(children.get(0)) } catch (Exception error) { failure = error.toString() }
+        assert(failure.contains("Cannot confirm process group cleanup"))
+        stopCommandsKeepsClockAt(resources, groups, 2000000000)
+    } finally { for (var child in children) { child.destroyForcibly() } }
+    println("PASS resources: later cleanup inherits the deadline of a failed command cleanup")
+}
+
 main() {
+    laterCleanupInheritsTheDeadlineOfAFailedCommandCleanup()
     everyCleanupCallerSharesOneDeadline()
     schemataExclusionLineCountsMutantsAndNamesUpToThreeLocations()
     schemataKeepsWideArithmeticOutOfDirectLocalStores()

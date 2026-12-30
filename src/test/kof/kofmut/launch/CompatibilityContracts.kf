@@ -62,11 +62,15 @@ void preparationLimits() {
     assert(preparationLimitMs() == 600000 && preparationCommandLimitMs() == 200000, "expected: documented preparation limits")
     var launcher = File("scripts/launch").readText()
     var bootstrap = File("scripts/bootstrap/Launch.kf").readText()
-    assert(launcher != null && bootstrap != null, "expected: launcher sources readable")
-    if (launcher != null && bootstrap != null) {
+    var trial = File("src/main/kof/kofmut/CompatibilityProbe.kf").readText()
+    assert(launcher != null && bootstrap != null && trial != null, "expected: limit sources readable")
+    if (launcher != null && bootstrap != null && trial != null) {
         assert(launcher.contains("KOF_MUT_PREPARATION_LIMIT_MS=" + preparationLimitMs() + "\n"), "expected: launcher and preparation share the total limit")
         assert(launcher.contains("KOF_MUT_PREPARATION_COMMAND_LIMIT_MS=" + preparationCommandLimitMs() + "\n"), "expected: launcher and preparation share the command limit")
         assert(bootstrap.contains("\"--kill-after=2\", \"" + preparationCommandLimitMs() / 1000 + "\""), "expected: bootstrap compilation uses the command limit")
+        assert(launcher.contains("KOF_MUT_PREPARATION_CHECK_LIMIT_S=60\n"), "expected: documented launcher check limit")
+        assert(bootstrap.contains("\"--kill-after=2\", \"60\""), "expected: bootstrap checks use the launcher check limit")
+        assert(trial.contains(", 60000, 170000, true"), "expected: documented mutation trial limits")
     }
     println("PASS compatibility: launcher, bootstrap and preparation use the documented limits")
 }
