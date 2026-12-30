@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Linux divides the CPU between groups before processes, so in its own group the check uses a free machine in full and leaves other busy projects their share.
+if [[ -z "${CPU_SHARE_GROUP:-}" ]]; then
+    export CPU_SHARE_GROUP=1
+    if systemd-run --user --scope --quiet -p CPUWeight=100 --unit="cpu-share-probe-$$-$RANDOM" true 2>/dev/null; then
+        exec systemd-run --user --scope --quiet -p CPUWeight=100 --unit="cpu-share-$$-$RANDOM" -- "$0" "$@"
+    fi
+    echo "check: no systemd user session; running without its own CPU group" >&2
+fi
 KOF_MUT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd -- "$KOF_MUT_ROOT"
 ./scripts/prune-scratch "$KOF_MUT_ROOT/.agent/tmp" 7 || echo "check: scratch prune incomplete; continuing" >&2
