@@ -33,7 +33,7 @@ Clean runs, median `reportDurationMs`, `budgetMs: 0`:
 
 ## Compatibility trial
 
-Measured on 2026-12-15, separately from the SiFuture runs: `kof test tests` on the synthetic project of the compatibility trial, same machine, `balanced` profile, two rounds each. Each trial command has a 10 s limit.
+Measured on 2026-12-15, separately from the SiFuture runs: `kof test tests` on the synthetic project of the compatibility trial, same machine, `balanced` profile, two rounds each. Each trial command had a 10 s limit at the time; it is 60 s since 0.5.3.
 
 | Kof | JVM option | Alone, median | 28 in parallel, median | 28 in parallel, maximum |
 | --- | --- | ---: | ---: | ---: |

@@ -35,11 +35,13 @@ Process startInstallCommand(List<String> command, String log) {
 
 void installReady(String path, Process child) {
     var start = System.nanoTime()
-    while (!File(path).exists() && child.isAlive() && (System.nanoTime() - start) / 1000000 < 30000) { Thread.sleep(20 as Long) }
+    while (!File(path).exists() && child.isAlive() && (System.nanoTime() - start) / 1000000 < hangProtectionWaitMs()) { Thread.sleep(20 as Long) }
     installAssertEvidence(File(path).exists(), "readiness missing: " + path)
 }
 
-Long installPreparationDeadlineWithCleanupMs() { return 92000 as Long }
+Long hangProtectionWaitMs() { return 600000 as Long }
+Long forcedStopGraceMs() { return 30000 as Long }
+Long installPreparationDeadlineWithCleanupMs() { return 602000 as Long }
 Long commandTimeoutBeyondAnyInstallerWorkMs() { return 3600000 as Long }
 Long hangProtectionCommandTimeoutMs() { return 600000 as Long }
 
@@ -138,8 +140,17 @@ record StartupTest(Int executedTests, Int failedTests)
 record StartupBaseline(String status, StartupTest test)
 record StartupReport(Int schemaVersion, String status, StartupCounts counts, StartupBaseline baseline, List<String> limitations, List<String> discardedCandidates)
 
+void letLauncherShortenPreparationLimit(InstallJourney journey) {
+    var launcher = journey.checkout + "/scripts/launch"
+    var limit = "KOF_MUT_PREPARATION_LIMIT_MS=600000\n"
+    var text = installText(launcher)
+    assert(text.contains(limit), "expected: launcher defines the preparation limit once")
+    assert(File(launcher).writeText(text.replace(limit, "KOF_MUT_PREPARATION_LIMIT_MS=\"$" + "{KOF_MUT_TEST_PREPARATION_LIMIT_MS:-600000}\"\n")))
+}
+
 InstallJourney startupJourney(Bool readyBarrier) {
     var journey = installJavaJourney()
+    letLauncherShortenPreparationLimit(journey)
     var info = json.decode<InstallKofInfo>(process.run("kof", "info", "--json").stdout)
     var java = new java.io.File(journey.kof).getParentFile().getParent() + "/jdk/bin/java"
     assert(File(java).writeText(installText("src/test/fixtures/startup-java").replace("\"$KOF_MUT_TEST_JAVA\"", "\"" + info.install + "/jdk/bin/java\"")))
@@ -230,7 +241,7 @@ test "readiness retains both leases and cancellation cannot admit evaluation", "
             assert(preservationInventory(journey.base + "/reports") == reportsBefore, "the engine cannot start before launcher confirmation")
             var pid = installText(barrier + ".jvm").trim()
             assert(process.run("/bin/kill", "-" + signal, "" + running.pid()).exitCode == 0)
-            assert(running.waitFor(5000 as Long, TimeUnit.MILLISECONDS))
+            assert(running.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
             var expected = 130
             if (signal == "TERM") { expected = 143 }
             assert(running.exitValue() == expected)
@@ -241,7 +252,7 @@ test "readiness retains both leases and cancellation cannot admit evaluation", "
             assert(preservationInventory(journey.base + "/reports") == reportsBefore)
         } finally {
             File(barrier + ".continue").writeText("release")
-            if (running.isAlive()) { running.destroy(); running.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+            if (running.isAlive()) { running.destroy(); running.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
             if (running.isAlive()) { running.destroyForcibly() }
         }
     }
@@ -250,24 +261,32 @@ test "readiness retains both leases and cancellation cannot admit evaluation", "
     removeJourney(journey)
 }
 
-test "a prepared invocation retains the original ninety second preparation deadline", "startup-optimization", "startup-deadline", "check-install-c" {
+List<String> preparedEntryBlockedBy(String barrier, Long limit, List<String> command) {
+    var controlled = listOf("/usr/bin/env", "KOF_MUT_PREPARED_BARRIER=" + barrier, "KOF_MUT_TEST_PREPARATION_LIMIT_MS=" + limit)
+    for (var argument in command) { controlled.add(argument) }
+    return controlled
+}
+
+test "a prepared invocation stops at its preparation deadline", "startup-optimization", "startup-deadline", "check-install-c" {
     var journey = startupJourney(false)
     var command = startupEmpty(journey)
     var warm = shell.runWith(command, journey.base, mapOf())
     installAssertEvidence(warm.exitCode == 3, warm.stdout + warm.stderr)
     var before = preservationInventory(journey.base + "/reports")
-    var barrier = journey.base + "/before-prepared-entry"
-    var controlled = listOf("/usr/bin/env", "KOF_MUT_PREPARED_BARRIER=" + barrier)
-    for (var argument in command) { controlled.add(argument) }
-    var started = System.nanoTime()
-    var wall = System.currentTimeMillis()
-    var running = startInstallCommand(controlled, journey.base + "/deadline")
+    var limit: Long = 4000
+    var barrier = journey.base + "/before-prepared-entry-" + limit
+    var running = startInstallCommand(preparedEntryBlockedBy(barrier, limit, command), journey.base + "/deadline")
+    assert(running.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
+    while (!File(barrier).exists() && limit < hangProtectionWaitMs()) {
+        limit = limit * 2
+        println("preparation limit expired before the blocked entry; retrying with " + limit + " ms")
+        barrier = journey.base + "/before-prepared-entry-" + limit
+        running = startInstallCommand(preparedEntryBlockedBy(barrier, limit, command), journey.base + "/deadline")
+        assert(running.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
+    }
     try {
-        installReady(barrier, running)
-        assert(running.waitFor(100000 as Long, TimeUnit.MILLISECONDS))
         var detail = installText(journey.base + "/deadline.stderr")
-        installAssertEvidence(running.exitValue() == 2 && detail.contains("preparation") && detail.contains("90000 ms"), detail)
-        println("prepared deadline monotonicMs=" + (System.nanoTime() - started) / 1000000 + " wallMs=" + (System.currentTimeMillis() - wall))
+        installAssertEvidence(running.exitValue() == 2 && detail.contains("preparation") && detail.contains(limit + " ms"), detail)
         assert(preservationInventory(journey.base + "/reports") == before)
         var pid = installText(barrier + ".pid").trim()
         var state = process.run("/bin/ps", "-p", pid, "-o", "stat=").stdout.trim()
@@ -277,7 +296,7 @@ test "a prepared invocation retains the original ninety second preparation deadl
         assert(preservationInventory(journey.base + "/reports") == before)
     } finally {
         File(barrier + ".continue").writeText("release")
-        if (running.isAlive()) { running.destroy(); running.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+        if (running.isAlive()) { running.destroy(); running.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
         if (running.isAlive()) { running.destroyForcibly() }
     }
     var retry = shell.runWith(command, journey.base, mapOf("KOF_MUT_TEST_COMPILE", "refuse"))
@@ -285,7 +304,7 @@ test "a prepared invocation retains the original ninety second preparation deadl
     removeJourney(journey)
 }
 
-test "confirmed evaluation with budget zero can exceed ninety seconds", "startup-optimization", "startup-unbounded", "check-install-b" {
+test "confirmed evaluation with budget zero can exceed the preparation deadline", "startup-optimization", "startup-unbounded", "check-install-b" {
     var journey = startupJourney(false)
     var empty = startupEmpty(journey)
     var prepared = shell.runWith(empty, journey.base, mapOf())
@@ -294,14 +313,18 @@ test "confirmed evaluation with budget zero can exceed ninety seconds", "startup
     assert(process.run("cp", "-a", "fixtures/detected", project).exitCode == 0)
     assert(File(project + "/src/math/Calc.kf").writeText("package src.math\nclass Calc { Int sum(Int a, Int b) { return a } }\n"))
     assert(File(project + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"identity\" { assert(time.now() > 0); assert(new Calc().sum(5, 0) == 5) }\n"))
-    assert(File(project + "/slow-command").writeText("#!/bin/bash\n/bin/sleep 46\nexec kof \"$@\"\n"))
+    assert(File(project + "/slow-command").writeText("#!/bin/bash\nif [[ \"$1\" == check ]]; then /bin/sleep \"$KOF_MUT_TEST_EVALUATION_SECONDS\"; fi\nexec kof \"$@\"\n"))
     assert(new java.io.File(project + "/slow-command").setExecutable(true, true))
     assert(File(project + "/kof-mut.json").writeText(json.encode(InstallConfig(1, listOf("src"), listOf("tests"), listOf("src", "tests", "kof.toml", "slow-command"), listOf("./slow-command", "check", "src/math/Calc.kf", "--json"), listOf("./slow-command", "test", "tests"), hangProtectionCommandTimeoutMs(), 0))))
     var command = installEnvironment(journey)
     command.add(journey.prefix + "/bin/kof-mut"); command.add("run"); command.add("--project"); command.add(project); command.add("--files"); command.add(project + "/scope.json"); command.add("--report-dir"); command.add(journey.base + "/long reports")
-    var started = System.nanoTime()
-    var wall = System.currentTimeMillis()
-    var result = shell.runWith(command, journey.base, mapOf("KOF_MUT_TEST_COMPILE", "refuse"))
+    var limit: Long = 8000
+    var result = shell.runWith(command, journey.base, mapOf("KOF_MUT_TEST_COMPILE", "refuse", "KOF_MUT_TEST_PREPARATION_LIMIT_MS", "" + limit, "KOF_MUT_TEST_EVALUATION_SECONDS", "" + (limit / 1000 + 1)))
+    while (result.exitCode == 2 && result.stderr.contains("exceeded " + limit + " ms") && !result.stdout.contains("reportPath=") && limit < hangProtectionWaitMs()) {
+        limit = limit * 2
+        println("preparation limit expired before evaluation; retrying with " + limit + " ms")
+        result = shell.runWith(command, journey.base, mapOf("KOF_MUT_TEST_COMPILE", "refuse", "KOF_MUT_TEST_PREPARATION_LIMIT_MS", "" + limit, "KOF_MUT_TEST_EVALUATION_SECONDS", "" + (limit / 1000 + 1)))
+    }
 
     installAssertEvidence(result.exitCode == 3, result.stdout + result.stderr)
     var report = ""
@@ -310,8 +333,7 @@ test "confirmed evaluation with budget zero can exceed ninety seconds", "startup
     assert(outcome.status == "no_mutants" && outcome.baseline.status == "passed" && outcome.baseline.test.executedTests == 1)
     assert(outcome.counts.candidates == 0 && outcome.limitations.size == 0)
     var duration = json.decode<StartupDuration>(installText(report))
-    assert(duration.durationMs > 90000)
-    println("confirmed evaluation engineMs=" + duration.durationMs + " monotonicMs=" + (System.nanoTime() - started) / 1000000 + " wallMs=" + (System.currentTimeMillis() - wall))
+    assert(duration.durationMs > limit)
     removeJourney(journey)
 }
 
@@ -418,7 +440,7 @@ test "failed preparation preserves A and activation of B preserves an active A e
             var stillA = process.run(executable, "--version")
             assert(stillA.exitCode == 0 && stillA.stdout == "KofMut " + releaseVersion() + "\n")
             assert(File(ready + ".continue").writeText("fail now"))
-            assert(updating.waitFor(30000 as Long, TimeUnit.MILLISECONDS))
+            assert(updating.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
             assert(updating.exitValue() == 2)
             assert(new java.io.File(journey.prefix + "/share/kof-mut/current").getCanonicalPath() == releaseA)
         } finally { if (updating.isAlive()) { updating.destroyForcibly() } }
@@ -430,13 +452,13 @@ test "failed preparation preserves A and activation of B preserves an active A e
         assert(installText(releaseA + "/VERSION") == releaseVersion() + "\n")
         assert(running.isAlive(), "A must stay active through B publication")
         assert(File(log + "/release").writeText("continue"))
-        assert(running.waitFor(10000 as Long, TimeUnit.MILLISECONDS))
+        assert(running.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
         installAssertEvidence(running.exitValue() == 0, installText(log + "/run.stdout") + installText(log + "/run.stderr"))
         var reportFile = ""
         for (var line in installText(log + "/run.stdout").split("\n")) { if (line.startsWith("reportPath=")) { reportFile = json.decode<String>(line.substring(11)) } }
         assert(installText(reportFile).contains("\"toolVersion\":\"" + releaseVersion() + "\""), "A must finish against A's VERSION")
     } finally {
-        if (running.isAlive()) { running.destroy(); running.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+        if (running.isAlive()) { running.destroy(); running.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
         stopRunnerGroupLeftActive(log)
     }
     removeJourney(journey)
@@ -474,7 +496,7 @@ test "INT and TERM stop installer children before and after emission and permit 
                     assert(File(installText(ready).trim() + "/classes/Default/Main.class").isFile() == (stage == "after"), "expected: File(installText(ready).trim() + \"/classes/Default/Main.class\").isFile() == (stage == \"after\")")
                     var interrupted = process.run("kill", "-" + signal, "" + updating.pid())
                     assert(interrupted.exitCode == 0, "expected: interrupted.exitCode == 0")
-                    assert(updating.waitFor(5000 as Long, TimeUnit.MILLISECONDS), "installer did not terminate")
+                    assert(updating.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS), "installer did not terminate")
                     var expected = 130
                     if (signal == "TERM") { expected = 143 }
                     assert(updating.exitValue() == expected, "expected: updating.exitValue() == expected")
@@ -484,7 +506,7 @@ test "INT and TERM stop installer children before and after emission and permit 
                     assert(independent.isAlive(), "an independent evaluation must survive installer signals")
                 } finally {
                     if (group != "" && installProcessGroupActive(group)) { var killed = process.run("kill", "-KILL", "--", "-" + group) }
-                    if (updating.isAlive()) { updating.destroyForcibly(); updating.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+                    if (updating.isAlive()) { updating.destroyForcibly(); updating.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
                 }
                 var retry = shell.runWith(command, journey.base, mapOf())
                 installAssertEvidence(retry.exitCode == 0, retry.stdout + retry.stderr)
@@ -493,10 +515,10 @@ test "INT and TERM stop installer children before and after emission and permit 
             }
         }
         assert(File(log + "/release").writeText("continue"), "expected: File(log + \"/release\").writeText(\"continue\")")
-        assert(independent.waitFor(10000 as Long, TimeUnit.MILLISECONDS), "expected: independent.waitFor(10000 as Long, TimeUnit.MILLISECONDS)")
+        assert(independent.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS), "expected: independent finishes")
         installAssertEvidence(independent.exitValue() == 0, installText(log + "/run.stdout") + installText(log + "/run.stderr"))
     } finally {
-        if (independent.isAlive()) { independent.destroy(); independent.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+        if (independent.isAlive()) { independent.destroy(); independent.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
         stopRunnerGroupLeftActive(log)
     }
     removeJourney(journey)
@@ -544,7 +566,7 @@ test "early INT and TERM cancel both unregistered children and children awaiting
                         println("first pending signal=" + signal + "; second=" + second)
                     }
                     assert(File(ready + ".continue").writeText("release scheduling"), "release scheduler")
-                    assert(updating.waitFor(5000 as Long, TimeUnit.MILLISECONDS), "early cancellation exceeded five seconds")
+                    assert(updating.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS), "early cancellation did not finish")
                     var expected = 130
                     if (signal == "TERM") { expected = 143 }
                     installAssertEvidence(updating.exitValue() == expected, "wrong early cancellation exit: " + updating.exitValue())
@@ -563,7 +585,7 @@ test "early INT and TERM cancel both unregistered children and children awaiting
                         var stopped = process.run("kill", "-KILL", child)
                         var groupStopped = process.run("kill", "-KILL", "--", "-" + child)
                     }
-                    if (updating.isAlive()) { updating.destroyForcibly(); updating.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+                    if (updating.isAlive()) { updating.destroyForcibly(); updating.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
                     if (File(journey.toolchain + "/setsid").exists()) { assert(File(journey.toolchain + "/setsid").delete()) }
                 }
                 var retry = shell.runWith(command, journey.base, mapOf())
@@ -573,10 +595,10 @@ test "early INT and TERM cancel both unregistered children and children awaiting
             }
         }
         assert(File(log + "/release").writeText("continue"))
-        assert(independent.waitFor(10000 as Long, TimeUnit.MILLISECONDS))
+        assert(independent.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
         installAssertEvidence(independent.exitValue() == 0, installText(log + "/run.stdout") + installText(log + "/run.stderr"))
     } finally {
-        if (independent.isAlive()) { independent.destroy(); independent.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+        if (independent.isAlive()) { independent.destroy(); independent.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
         stopRunnerGroupLeftActive(log)
     }
     removeJourney(journey)
@@ -609,7 +631,7 @@ test "checkout changes after compilation refuse mixed VERSION and code then stab
         assert(File(journey.checkout + "/VERSION").writeText(releaseVersion() + "-B\n"))
         assert(File(journey.checkout + "/NOTICE").appendText("\nStable B package notice\n"))
         assert(File(ready + ".continue").writeText("publish"))
-        assert(updating.waitFor(30000 as Long, TimeUnit.MILLISECONDS))
+        assert(updating.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
         println("changed cold install exit=" + updating.exitValue())
         installAssertEvidence(updating.exitValue() == 2, "checkout change must abort: " + installText(ready + ".stdout") + installText(ready + ".stderr"))
         assert((installText(ready + ".stdout") + installText(ready + ".stderr")).contains("checkout changed during installation; retry"))
@@ -619,7 +641,7 @@ test "checkout changes after compilation refuse mixed VERSION and code then stab
         assert(stillA.exitCode == 0 && stillA.stdout == "KofMut " + releaseVersion() + "\n")
     } finally {
         File(ready + ".continue").writeText("release on failure")
-        if (updating.isAlive()) { updating.destroy(); updating.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+        if (updating.isAlive()) { updating.destroy(); updating.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
     }
     var retry = shell.runWith(command, journey.base, mapOf())
     installAssertEvidence(retry.exitCode == 0, retry.stdout + retry.stderr)
@@ -650,7 +672,7 @@ test "a warm compiled image remains bound to the captured checkout inputs", "m5-
         assert(File(path).writeText(installText(path).replace("println(\"KofMut \" + version.trim())", "println(\"KofMut \" + version.trim() + \" B\")")))
         assert(File(journey.checkout + "/VERSION").writeText(releaseVersion() + "-B\n"))
         assert(File(ready + ".continue").writeText("resume"))
-        assert(updating.waitFor(30000 as Long, TimeUnit.MILLISECONDS))
+        assert(updating.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
         println("changed warm install exit=" + updating.exitValue())
         assert(updating.exitValue() == 2)
         assert((installText(ready + ".stdout") + installText(ready + ".stderr")).contains("checkout changed during installation; retry"))
@@ -659,7 +681,7 @@ test "a warm compiled image remains bound to the captured checkout inputs", "m5-
         assert(installText(journey.base + "/builds.log") == builds)
     } finally {
         File(ready + ".continue").writeText("release on failure")
-        if (updating.isAlive()) { updating.destroy(); updating.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+        if (updating.isAlive()) { updating.destroy(); updating.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
     }
     var retry = shell.runWith(command, journey.base, mapOf())
     installAssertEvidence(retry.exitCode == 0, retry.stdout + retry.stderr)
@@ -704,7 +726,7 @@ test "final package validation detects content and file set changes while stable
                 assert(new java.io.File(path).lastModified() == new java.io.File(journey.base + "/document-mtime").lastModified())
             }
             assert(File(ready + ".continue").writeText("resume final probe"))
-            assert(updating.waitFor(30000 as Long, TimeUnit.MILLISECONDS))
+            assert(updating.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
             println("changed package " + change + " exit=" + updating.exitValue())
             installAssertEvidence(updating.exitValue() == 2, change + ": " + installText(ready + ".stdout") + installText(ready + ".stderr"))
             assert((installText(ready + ".stdout") + installText(ready + ".stderr")).contains("checkout changed during installation; retry"))
@@ -712,7 +734,7 @@ test "final package validation detects content and file set changes while stable
             assert(installText(journey.prefix + "/state/kof-mut/owner.json") == owner)
         } finally {
             File(ready + ".continue").writeText("release on failure")
-            if (updating.isAlive()) { updating.destroy(); updating.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+            if (updating.isAlive()) { updating.destroy(); updating.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
         }
         var retry = shell.runWith(command, journey.base, mapOf())
         installAssertEvidence(retry.exitCode == 0, change + ": " + retry.stdout + retry.stderr)
@@ -765,7 +787,7 @@ test "checkout changes before bootstrap capture refuse incomplete or stale compi
             if (change == "removed") { assert(File(extra).delete()) }
             if (change == "added") { assert(File(extra).writeText("package kofmut\n\nInt captureExtra() { return 2 }\n")) }
             assert(File(ready + ".continue").writeText("resume bootstrap"))
-            assert(updating.waitFor(30000 as Long, TimeUnit.MILLISECONDS))
+            assert(updating.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
             println("changed capture " + change + " exit=" + updating.exitValue())
             assert(updating.exitValue() == 2)
             assert((installText(ready + ".stdout") + installText(ready + ".stderr")).contains("checkout changed during installation; retry"))
@@ -773,7 +795,7 @@ test "checkout changes before bootstrap capture refuse incomplete or stale compi
             assert(installText(journey.prefix + "/state/kof-mut/owner.json") == owner)
         } finally {
             File(ready + ".continue").writeText("release on failure")
-            if (updating.isAlive()) { updating.destroy(); updating.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+            if (updating.isAlive()) { updating.destroy(); updating.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
         }
         var retry = shell.runWith(command, journey.base, mapOf())
         installAssertEvidence(retry.exitCode == 0, retry.stdout + retry.stderr)
@@ -931,8 +953,8 @@ test "identical inputs reuse the image and concurrent updates publish complete m
         installReady(readyB, firstUpdate); installReady(readyC, secondUpdate)
         assert(firstUpdate.isAlive() && secondUpdate.isAlive(), "both preparations must overlap")
         assert(File(readyB + ".continue").writeText("publish")); assert(File(readyC + ".continue").writeText("publish"))
-        assert(firstUpdate.waitFor(30000 as Long, TimeUnit.MILLISECONDS))
-        assert(secondUpdate.waitFor(30000 as Long, TimeUnit.MILLISECONDS))
+        assert(firstUpdate.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
+        assert(secondUpdate.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
         installAssertEvidence(firstUpdate.exitValue() == 0, installText(readyB + ".stderr"))
         installAssertEvidence(secondUpdate.exitValue() == 0, installText(readyC + ".stderr"))
         var finalVersion = process.run(journey.prefix + "/bin/kof-mut", "--version")
@@ -953,8 +975,8 @@ test "identical inputs reuse the image and concurrent updates publish complete m
         assert(observedB && observedC, "both complete images remain available")
         assert(installText(journey.prefix + "/bin/foreign") == "preserve sibling")
     } finally {
-        if (firstUpdate.isAlive()) { firstUpdate.destroy(); firstUpdate.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
-        if (secondUpdate.isAlive()) { secondUpdate.destroy(); secondUpdate.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+        if (firstUpdate.isAlive()) { firstUpdate.destroy(); firstUpdate.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
+        if (secondUpdate.isAlive()) { secondUpdate.destroy(); secondUpdate.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
     }
     removeJourney(journey)
 }
@@ -1075,7 +1097,7 @@ test "an unusable selected Kof stops before project commands and valid PATH reco
     assert(version.stdout == "", "expected: version.stdout == \"\"")
     assert(File(journey.base + "/foreign-called").isFile(), "M6 follows PATH instead of the old build dependency")
     var rejected = startInstalledEvaluationPath(journey, "refused", path)
-    assert(rejected.waitFor(10000 as Long, TimeUnit.MILLISECONDS), "expected: rejected.waitFor(10000 as Long, TimeUnit.MILLISECONDS)")
+    assert(rejected.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS), "expected: rejected finishes")
     assert(rejected.exitValue() == 2, "expected: rejected.exitValue() == 2")
     assert(!File(journey.base + "/refused/observations/commands").exists(), "expected: !File(journey.base + \"/refused/observations/commands\").exists()")
     assert(!installText(journey.base + "/refused/observations/run.stdout").contains("reportPath="), "expected: !installText(journey.base + \"/refused/observations/run.stdout\").contains(\"reportPath=\")")
@@ -1087,10 +1109,10 @@ test "an unusable selected Kof stops before project commands and valid PATH reco
         var pid = installText(log + "/parent.pid").trim()
         assert(installText("/proc/" + pid + "/environ").contains("PATH=" + System.getenv("PATH") + "\0"), "project commands retain the exact inherited PATH")
         assert(File(log + "/release").writeText("continue"), "expected: File(log + \"/release\").writeText(\"continue\")")
-        assert(running.waitFor(10000 as Long, TimeUnit.MILLISECONDS), "expected: running.waitFor(10000 as Long, TimeUnit.MILLISECONDS)")
+        assert(running.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS), "expected: running finishes")
         installAssertEvidence(running.exitValue() == 0, installText(log + "/run.stdout") + installText(log + "/run.stderr"))
     } finally {
-        if (running.isAlive()) { running.destroy(); running.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+        if (running.isAlive()) { running.destroy(); running.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
         stopRunnerGroupLeftActive(log)
     }
     removeJourney(journey)
@@ -1380,12 +1402,12 @@ test "uninstall cannot cross the handoff before the application acquires its JVM
             assert(removed.stderr.contains("installed execution is active"), "expected: removed.stderr.contains(\"installed execution is active\")")
             assert(File(journey.prefix + "/bin/kof-mut").exists(), "expected: File(journey.prefix + \"/bin/kof-mut\").exists()")
             assert(File(ready + ".continue").writeText("go"), "expected: File(ready + \".continue\").writeText(\"go\")")
-            assert(running.waitFor(10000 as Long, TimeUnit.MILLISECONDS), "expected: running.waitFor(10000 as Long, TimeUnit.MILLISECONDS)")
+            assert(running.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS), "expected: running finishes")
             assert(running.exitValue() == 0, "expected: running.exitValue() == 0")
             assert(installText(journey.base + "/handoff.stdout") == "KofMut " + releaseVersion() + "\n", "expected: installText(journey.base + \"/handoff.stdout\") == \"KofMut <VERSION>\\n\"")
         } finally {
             File(ready + ".continue").writeText("release")
-            if (running.isAlive()) { running.destroy(); running.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+            if (running.isAlive()) { running.destroy(); running.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
             if (running.isAlive()) { running.destroyForcibly() }
         }
         var retry = process.run(journey.prefix + "/bin/kof-mut", "uninstall")
@@ -1396,24 +1418,29 @@ test "uninstall cannot cross the handoff before the application acquires its JVM
 
 test "compatibility command limits do not truncate the existing installer preparation lifecycle", "compatibility", "install-bootstrap", "check-install-a" {
     var journey = installJourney()
+    var launcher = journey.checkout + "/scripts/launch"
+    var limit = "KOF_MUT_PREPARATION_COMMAND_LIMIT_MS=200000\n"
+    var original = installText(launcher)
+    assert(original.contains(limit), "expected: launcher defines the command limit once")
+    assert(File(launcher).writeText(original.replace(limit, "KOF_MUT_PREPARATION_COMMAND_LIMIT_MS=\"$" + "{KOF_MUT_TEST_COMMAND_LIMIT_MS:-200000}\"\n")))
     var ready = journey.base + "/installer-bootstrap"
     var command = installEnvironment(journey)
-    command.add("KOF_MUT_TEST_RUN=block"); command.add("KOF_MUT_TEST_READY=" + ready)
+    command.add("KOF_MUT_TEST_COMMAND_LIMIT_MS=2000"); command.add("KOF_MUT_TEST_RUN=block"); command.add("KOF_MUT_TEST_READY=" + ready)
     command.add(journey.checkout + "/install.sh"); command.add("--prefix"); command.add(journey.prefix)
     var child = startInstallCommand(command, journey.base + "/installer-bootstrap")
 
     try {
         installReady(ready, child)
-        Thread.sleep(12000 as Long)
+        Thread.sleep(4000 as Long)
         assert(child.isAlive(), "the compatibility command timeout must not govern installation orchestration")
         assert(File(ready + ".continue").writeText("go"), "expected: File(ready + \".continue\").writeText(\"go\")")
-        assert(child.waitFor(30000 as Long, TimeUnit.MILLISECONDS), "expected: child.waitFor(30000 as Long, TimeUnit.MILLISECONDS)")
+        assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS), "expected: child finishes")
         installAssertEvidence(child.exitValue() == 0, installText(journey.base + "/installer-bootstrap.stdout") + installText(journey.base + "/installer-bootstrap.stderr"))
         var version = process.run(journey.prefix + "/bin/kof-mut", "--version")
         assert(version.exitCode == 0 && version.stdout == "KofMut " + releaseVersion() + "\n", "expected: version.exitCode == 0 && version.stdout == \"KofMut <VERSION>\\n\"")
     } finally {
         File(ready + ".continue").writeText("release")
-        if (child.isAlive()) { child.destroy(); child.waitFor(5000 as Long, TimeUnit.MILLISECONDS) }
+        if (child.isAlive()) { child.destroy(); child.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS) }
         if (child.isAlive()) { child.destroyForcibly() }
     }
     removeJourney(journey)

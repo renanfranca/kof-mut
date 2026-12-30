@@ -78,10 +78,10 @@ void compileSources(String root, String kof, String jar, List<SourceSnapshot> so
     }
     if (!File(temporary + "/kof.toml").writeText("[sources]\napp = \"sources\"\n")) { throw "cannot write build manifest" }
     var command: List<String> = listOf()
-    if (bounded) { command = listOf("timeout", "--foreground", "--kill-after=2", "30") }
+    if (bounded) { command = listOf("timeout", "--foreground", "--kill-after=2", "200") }
     for (var argument in listOf(kof, "build", "--target", "jvm", "--classpath", jar, "--output", temporary + "/classes")) { command.add(argument) }
     var result = shell.runWith(command, temporary, mapOf())
-    if (bounded && result.exitCode == 124) { throw "Kof compilation command exceeded 30000 ms" }
+    if (bounded && result.exitCode == 124) { throw "Kof compilation command exceeded 200000 ms" }
     if (result.exitCode != 0) { throw "Kof compilation failed (exit " + result.exitCode + "):\n" + result.stdout + result.stderr }
     if (!File(temporary + "/classes/kofmut/launch/CompatibilityEntry.class").isFile()) { throw "Kof did not emit both verified entry points" }
 }
@@ -131,7 +131,7 @@ void prepare(String root, String kof, String mode, String context) {
     if (!File(jar).isFile() || !File(java).isFile() || !new java.io.File(java).canExecute()) { throw "incomplete Kof distribution: lib/kof.jar or jdk/bin/java missing" }
     if (File(root + "/image.json").isFile()) {
         File(context + "/preparation-detail").writeText(installation.kof + "\0package integrity\0" + context + "\0")
-        var checked = shell.runWith(listOf("timeout", "--foreground", "--kill-after=2", "10", "sha256sum", "--check", "--quiet", root + "/classes.sha256"), root + "/classes", mapOf())
+        var checked = shell.runWith(listOf("timeout", "--foreground", "--kill-after=2", "60", "sha256sum", "--check", "--quiet", root + "/classes.sha256"), root + "/classes", mapOf())
         if (checked.exitCode != 0) {
             File(context + "/package-check.stdout").writeText(checked.stdout)
             File(context + "/package-check.stderr").writeText(checked.stderr)

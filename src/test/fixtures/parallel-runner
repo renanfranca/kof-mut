@@ -50,7 +50,7 @@ if [[ "$candidate" == 0 && ( ( "$mode" == individual && "$phase" == test ) || "$
 if [[ "$candidate-$phase" == 5-test && "$mode" == cleanup-mixed ]]; then blocked=true; fi
 if [[ "$candidate" != baseline && "$mode" == mixed && "$candidate-$phase" == 0-check ]]; then blocked=true; fi
 if [[ "$blocked" == true ]]; then
-    (printf '%s\n' "$BASHPID" > "$event/child"; exec sleep 120) &
+    (printf '%s\n' "$BASHPID" > "$event/child"; exec sleep 3600) &
     descendant=$!
     while [[ ! -s "$event/child" ]]; do sleep 0.005; done
     kill -0 "$descendant"

@@ -7,6 +7,7 @@ class CompatibilityContracts {
     static void run() {
         var base = Files.createTempDirectory("kofmut-contracts-").toString()
         println("compatibility contract fixture: " + base)
+        preparationLimits()
         var fixture = new CompatibilityFixture(base)
         contentIdentity(fixture)
         approvalDecision(fixture)
@@ -55,6 +56,23 @@ void contractRewriteKeepingTimestamp(String path, String text) {
     var time = Files.getLastModifiedTime(file)
     contractWrite(path, text)
     var kept = Files.setLastModifiedTime(file, time)
+}
+
+void preparationLimits() {
+    assert(preparationLimitMs() == 600000 && preparationCommandLimitMs() == 200000, "expected: documented preparation limits")
+    var launcher = File("scripts/launch").readText()
+    var bootstrap = File("scripts/bootstrap/Launch.kf").readText()
+    var trial = File("src/main/kof/kofmut/CompatibilityProbe.kf").readText()
+    assert(launcher != null && bootstrap != null && trial != null, "expected: limit sources readable")
+    if (launcher != null && bootstrap != null && trial != null) {
+        assert(launcher.contains("KOF_MUT_PREPARATION_LIMIT_MS=" + preparationLimitMs() + "\n"), "expected: launcher and preparation share the total limit")
+        assert(launcher.contains("KOF_MUT_PREPARATION_COMMAND_LIMIT_MS=" + preparationCommandLimitMs() + "\n"), "expected: launcher and preparation share the command limit")
+        assert(bootstrap.contains("\"--kill-after=2\", \"" + preparationCommandLimitMs() / 1000 + "\""), "expected: bootstrap compilation uses the command limit")
+        assert(launcher.contains("KOF_MUT_PREPARATION_CHECK_LIMIT_S=60\n"), "expected: documented launcher check limit")
+        assert(bootstrap.contains("\"--kill-after=2\", \"60\""), "expected: bootstrap checks use the launcher check limit")
+        assert(trial.contains(", 60000, 170000, true"), "expected: documented mutation trial limits")
+    }
+    println("PASS compatibility: launcher, bootstrap and preparation use the documented limits")
 }
 
 void contentIdentity(CompatibilityFixture fixture) {

@@ -64,6 +64,9 @@ List<String> compatibilityFiles(String root) {
     return paths
 }
 
+Long preparationLimitMs() { return 600000 }
+Long preparationCommandLimitMs() { return 200000 }
+
 class CompatibilityWork implements Runnable {
     ReentrantLock lock = new ReentrantLock()
     AtomicBoolean cancelled = new AtomicBoolean(false)
@@ -84,7 +87,7 @@ class CompatibilityWork implements Runnable {
 
     void active() {
         if (cancelled.get()) { throw "preparation cancelled" }
-        if (System.currentTimeMillis() - started >= 90000) { throw "preparation exceeded 90000 ms" }
+        if (System.currentTimeMillis() - started >= preparationLimitMs()) { throw "preparation exceeded " + preparationLimitMs() + " ms" }
     }
 
     void signal(Process child, String value) {
@@ -143,9 +146,9 @@ class CompatibilityWork implements Runnable {
     Int command(List<String> command, String cwd, String label) {
         var child = startCommand(command, cwd, label)
         try {
-            var remaining = 90000 - (System.currentTimeMillis() - started)
-            if (remaining > 30000) { remaining = 30000 }
-            if (remaining <= 0 || !child.waitFor(remaining, TimeUnit.MILLISECONDS)) { throw label + " exceeded its command deadline (30000 ms maximum)" }
+            var remaining = preparationLimitMs() - (System.currentTimeMillis() - started)
+            if (remaining > preparationCommandLimitMs()) { remaining = preparationCommandLimitMs() }
+            if (remaining <= 0 || !child.waitFor(remaining, TimeUnit.MILLISECONDS)) { throw label + " exceeded its command deadline (" + preparationCommandLimitMs() + " ms maximum)" }
             active()
             return child.exitValue()
         } finally { lock.lock(); try { stopChildren() } finally { lock.unlock() } }

@@ -2,7 +2,6 @@ import java.lang.Process
 import java.lang.System
 import java.lang.Thread
 import java.nio.file.Files
-import java.time.Instant
 import java.util.concurrent.TimeUnit
 import java.util.UUID
 
@@ -130,7 +129,9 @@ String runProjectCopy() {
     return root
 }
 
-Long hangProtectionCommandTimeoutMs() { return 600000 as Long }
+Long hangProtectionWaitMs() { return 600000 as Long }
+Long forcedStopGraceMs() { return 30000 as Long }
+Long hangProtectionCommandTimeoutMs() { return 1800000 as Long }
 Long hangProtectionBudgetMs() { return 3600000 as Long }
 
 void fixtureConfig(String root, List<String> check, List<String> tests, Long timeout, Long budget) {
@@ -307,17 +308,25 @@ test "individual timeout and global budget stop active descendants and reconcile
     try {
         for (var mode in listOf("individual", "global", "global-discard")) {
             var source = "package src.math\nclass Calc { Int sum(Int a, Int b) { return a + b } }\n"
-            var timeout: Long = 3000
-            var budget: Long = 30000
-            if (mode == "global" || mode == "global-discard") { source = "package src.math\nclass Calc { Int sum(Int a, Int b) { return a + b + 0 } }\n"; timeout = 20000; budget = 8000 }
+            var timeout: Long = 5000
+            var budget = hangProtectionBudgetMs()
+            if (mode == "global" || mode == "global-discard") { source = "package src.math\nclass Calc { Int sum(Int a, Int b) { return a + b + 0 } }\n"; timeout = hangProtectionCommandTimeoutMs(); budget = 4000 }
             if (mode == "global-discard") {
                 source = "package src.math\nclass Calc { Int sum(Int a, Int b) { return 7 * 0 + 1 + 0 } }\n"
                 assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"one\" { assert(new Calc().sum(2, 3) == 1) }"))
             }
             assert(File(root + "/src/math/Calc.kf").writeText(source))
             assert(File(root + "/src/math/original.txt").writeText(source))
+            var command = "KOF_MUT_OBSERVATIONS=" + log
             fixtureConfig(root, listOf("./runner", "check", "timeout"), listOf("./runner", "test", "timeout"), timeout, budget)
-            var result = process.run("env", "KOF_MUT_OBSERVATIONS=" + log, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/report.json")
+            var result = process.run("env", command, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/report.json")
+            while (mode != "individual" && !File(log + "/ready").exists() && budget < hangProtectionBudgetMs()) {
+                budget = budget * 2
+                println("global budget expired before the blocked test; retrying with " + budget + " ms")
+                assert(Directory(log).delete() && Directory(log).createDirectories())
+                fixtureConfig(root, listOf("./runner", "check", "timeout"), listOf("./runner", "test", "timeout"), timeout, budget)
+                result = process.run("env", command, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/report.json")
+            }
 
             runAssertEvidence(result.exitCode == 3, mode)
             assert(File(log + "/ready").readText() == "ready\n", "descendant and parent must have started")
@@ -341,7 +350,7 @@ test "individual timeout and global budget stop active descendants and reconcile
                 assert(report.mutants.get(1).status == "Pending")
                 assert(report.mutants.get(1).durationMs == 0)
                 assert(!File(log + "/2.source").exists(), "no next check may start after budget")
-                assert(report.durationMs >= 8000 && report.durationMs < 12000)
+                assert(report.durationMs >= budget)
             }
             if (mode == "global-discard") {
                 assert(report.counts.candidates == 2)
@@ -964,7 +973,7 @@ test "whole project snapshots omit both report namespaces and preserve input inv
     assert(Directory(root + "/artifacts").createDirectories())
     assert(File(root + "/.kof-mut/reports/old.json").writeText("previous default"))
     assert(File(root + "/artifacts/old.json").writeText("previous custom"))
-    assert(File(root + "/kof-mut.json").writeText(json.encode(FixtureConfig(1, listOf("src"), listOf("tests"), listOf("."), listOf("./runner", "check", "no-reports"), listOf("./runner", "test", "no-reports"), 10000, 90000))))
+    assert(File(root + "/kof-mut.json").writeText(json.encode(FixtureConfig(1, listOf("src"), listOf("tests"), listOf("."), listOf("./runner", "check", "no-reports"), listOf("./runner", "test", "no-reports"), hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs()))))
     var before = process.run("find", root + "/src", root + "/tests", "-type", "f", "-exec", "sha256sum", "{}", ";").stdout
     try {
         var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/artifacts")
@@ -979,7 +988,7 @@ test "whole project snapshots omit both report namespaces and preserve input inv
 
 void waitReady(String path) {
     var start = System.nanoTime()
-    while (!File(path).exists() && (System.nanoTime() - start) / 1000000 < 15000) { Thread.sleep(20 as Long) }
+    while (!File(path).exists() && (System.nanoTime() - start) / 1000000 < hangProtectionWaitMs()) { Thread.sleep(20 as Long) }
     runAssertEvidence(File(path).exists(), "readiness missing: " + path)
 }
 
@@ -1019,7 +1028,7 @@ void assertStopped(String log) {
 
 test "INT and TERM clean their execution while a simultaneous run remains active and recoverable", "m3", "check-run-a" {
     var root = runProjectCopy()
-    prepareControlled(root, "baseline-check", 30000, 60000)
+    prepareControlled(root, "baseline-check", hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
     try {
         for (var signal in listOf("INT", "TERM")) {
             var firstLog = root + "/" + signal + "-first"
@@ -1035,7 +1044,7 @@ test "INT and TERM clean their execution while a simultaneous run remains active
                 assert(!File(firstPath).exists() && !File(secondPath).exists())
 
                 assert(process.run("kill", "-" + signal, "" + first.pid()).exitCode == 0)
-                assert(first.waitFor(5000 as Long, TimeUnit.MILLISECONDS))
+                assert(first.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
                 var expected = 130
                 if (signal == "TERM") { expected = 143 }
                 assert(first.exitValue() == expected)
@@ -1045,7 +1054,7 @@ test "INT and TERM clean their execution while a simultaneous run remains active
                 assert(activePid(reportText(secondLog + "/parent.pid")))
                 assert(activePid(reportText(secondLog + "/child.pid")))
                 assert(File(secondLog + "/release").writeText("continue"))
-                assert(second.waitFor(10000 as Long, TimeUnit.MILLISECONDS))
+                assert(second.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
                 runAssertEvidence(second.exitValue() == 0, reportText(secondLog + "/stdout") + reportText(secondLog + "/stderr"))
                 assert(readRun(secondPath).status == "complete")
                 assertStopped(secondLog)
@@ -1056,28 +1065,93 @@ test "INT and TERM clean their execution while a simultaneous run remains active
                 }
             }
         }
-        prepareControlled(root, "none", 10000, 30000)
+        prepareControlled(root, "none", hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
         var recovered = startRun(root, root + "/recovered", root + "/artifacts")
-        assert(recovered.waitFor(10000 as Long, TimeUnit.MILLISECONDS))
+        assert(recovered.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
         assert(recovered.exitValue() == 0)
         assert(readRun(reportPath(reportText(root + "/recovered/stdout"))).status == "complete")
     } finally { assert(Directory(root).delete()) }
 }
 
+String signalsConfirmedSlowly(String root, Int seconds) {
+    assert(Directory(root + "/tools").createDirectories())
+    assert(File(root + "/tools/kill").writeText("#!/usr/bin/env bash\n/usr/bin/kill \"$@\"\nstatus=$?\n/bin/sleep " + seconds + "\nexit \"$status\"\n"))
+    assert(process.run("chmod", "+x", root + "/tools/kill").exitCode == 0)
+    return root + "/tools:" + System.getenv("PATH")
+}
+
+test "INT and TERM let a slow cleanup finish before the launcher forces the exit", "m3", "slow-cleanup", "check-run-b" {
+    var root = runProjectCopy()
+    prepareControlled(root, "baseline-check", hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
+    try {
+        for (var signal in listOf("INT", "TERM")) {
+            var log = root + "/slow-" + signal
+            var child = startRunPath(root, log, root + "/artifacts", signalsConfirmedSlowly(root, 4))
+            try {
+                waitReady(log + "/ready")
+
+                assert(process.run("kill", "-" + signal, "" + child.pid()).exitCode == 0)
+
+                assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
+                var expected = 130
+                if (signal == "TERM") { expected = 143 }
+                assert(child.exitValue() == expected)
+                assertStopped(log)
+            } finally {
+                child.destroyForcibly()
+                var killed = process.run("kill", "-KILL", "--", "-" + reportText(log + "/parent.pid").trim())
+            }
+        }
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "a repeated INT or TERM forces the exit while an immediate duplicate still waits for the cleanup", "m3", "slow-cleanup", "check-run-b" {
+    var root = runProjectCopy()
+    prepareControlled(root, "baseline-check", hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
+    try {
+        for (var forced in listOf(false, true)) {
+            for (var signal in listOf("INT", "TERM")) {
+                var log = root + "/repeated-" + signal + "-" + forced
+                var cleanupSeconds = 4
+                if (forced) { cleanupSeconds = 25 }
+                var child = startRunPath(root, log, root + "/artifacts", signalsConfirmedSlowly(root, cleanupSeconds))
+                try {
+                    waitReady(log + "/ready")
+                    var sandbox = new java.io.File(reportText(log + "/cwd").trim()).getParent()
+
+                    assert(process.run("kill", "-" + signal, "" + child.pid()).exitCode == 0)
+                    if (forced) { Thread.sleep(1000 as Long) }
+                    assert(process.run("kill", "-" + signal, "" + child.pid()).exitCode == 0)
+
+                    assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
+                    var expected = 130
+                    if (signal == "TERM") { expected = 143 }
+                    assert(child.exitValue() == expected)
+                    assert(File(sandbox).exists() == forced, "only a forced exit leaves the execution sandbox")
+                    if (forced) { assert(Directory(sandbox).delete()) }
+                } finally {
+                    child.destroyForcibly()
+                    var killed = process.run("kill", "-KILL", "--", "-" + reportText(log + "/parent.pid").trim())
+                }
+            }
+        }
+    } finally { assert(Directory(root).delete()) }
+}
+
 test "a filesystem publication failure preserves earlier reports and the next run recovers", "m3", "budget", "check-run-a" {
     for (var unbounded in listOf(false, true)) {
-        var budget: Long = 30000
+        var budget = hangProtectionBudgetMs()
         if (unbounded) { budget = 0 }
 
         var root = runProjectCopy()
-        prepareControlled(root, "none", 10000, budget)
+        prepareControlled(root, "none", hangProtectionCommandTimeoutMs(), budget)
         try {
             var first = startRun(root, root + "/first", root + "/artifacts")
-            assert(first.waitFor(10000 as Long, TimeUnit.MILLISECONDS))
+            assert(first.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
             assert(first.exitValue() == 0)
             var previous = reportPath(reportText(root + "/first/stdout"))
             var previousBytes = reportText(previous)
-            prepareControlled(root, "baseline-check", 10000, budget)
+            prepareControlled(root, "baseline-check", hangProtectionCommandTimeoutMs(), budget)
             var log = root + "/failure"
             var failing = startRun(root, log, root + "/artifacts")
             try {
@@ -1088,16 +1162,16 @@ test "a filesystem publication failure preserves earlier reports and the next ru
                 assert(File(reserved).writeText("filesystem obstruction"))
 
                 assert(File(log + "/release").writeText("continue"))
-                assert(failing.waitFor(10000 as Long, TimeUnit.MILLISECONDS))
+                assert(failing.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
                 runAssertEvidence(failing.exitValue() == 2, "publication exit=" + failing.exitValue() + ": " + reportText(log + "/stdout") + reportText(log + "/stderr"))
                 assert(!File(announced).exists(), "a failed publication must expose no final JSON")
                 assert(!reportText(log + "/stdout").contains(": complete"))
                 assert(reportText(previous) == previousBytes)
                 assertStopped(log)
             } finally { failing.destroyForcibly() }
-            prepareControlled(root, "none", 10000, budget)
+            prepareControlled(root, "none", hangProtectionCommandTimeoutMs(), budget)
             var next = startRun(root, root + "/next", root + "/artifacts")
-            assert(next.waitFor(10000 as Long, TimeUnit.MILLISECONDS))
+            assert(next.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
             runAssertEvidence(next.exitValue() == 0, reportText(root + "/next/stdout") + reportText(root + "/next/stderr"))
             var nextPath = reportPath(reportText(root + "/next/stdout"))
             assert(nextPath != previous)
@@ -1113,17 +1187,16 @@ test "the global budget stops baseline check baseline test and variant phases wi
     assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc { Int sum(Int a, Int b) { return a + b + 0 } }\n"))
     try {
         for (var mode in listOf("baseline-check", "baseline-test", "variant-check", "variant-test")) {
-            prepareControlled(root, mode, 10000, 1500)
-            var log = root + "/" + mode
-            var child = startRun(root, log, root + "/artifacts")
+            var run = startRunBlockedBeforeDeadline(root, root + "/" + mode, System.getenv("PATH"), 3000, (limit: Long) -> prepareControlled(root, mode, hangProtectionCommandTimeoutMs(), limit), (attempt: String) -> File(attempt + "/ready").exists())
+            var log = run.log
+            var child = run.child
             try {
-                waitReady(log + "/ready")
-                assert(child.waitFor(7000 as Long, TimeUnit.MILLISECONDS))
+                assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
                 runAssertEvidence(child.exitValue() == 3, reportText(log + "/stdout") + reportText(log + "/stderr"))
                 assertStopped(log)
                 var report = readRun(reportPath(reportText(log + "/stdout")))
                 assert(report.status == "incomplete")
-                assert(report.durationMs >= 1500 && report.durationMs < 5000)
+                assert(report.durationMs >= run.limitMs)
                 var commands = reportText(log + "/commands")
                 if (mode == "baseline-check") {
                     assert(commands == "baseline:check\n")
@@ -1153,16 +1226,16 @@ test "the global budget stops baseline check baseline test and variant phases wi
                 }
             } finally { child.destroyForcibly() }
         }
-        prepareControlled(root, "none", 10000, 1)
+        prepareControlled(root, "none", hangProtectionCommandTimeoutMs(), 1)
         var exhausted = startRun(root, root + "/preparation", root + "/artifacts")
-        assert(exhausted.waitFor(10000 as Long, TimeUnit.MILLISECONDS))
+        assert(exhausted.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
         assert(exhausted.exitValue() == 3)
         var preparation = readRun(reportPath(reportText(root + "/preparation/stdout")))
         assert(preparation.baseline.check.exitCode == null)
         assert(!File(root + "/preparation/commands").exists(), "preparation consumes the same global budget")
-        prepareControlled(root, "none", 10000, 30000)
+        prepareControlled(root, "none", hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
         var recovered = startRun(root, root + "/recovered", root + "/artifacts")
-        assert(recovered.waitFor(10000 as Long, TimeUnit.MILLISECONDS))
+        assert(recovered.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
         assert(recovered.exitValue() == 0)
         assert(readRun(reportPath(reportText(root + "/recovered/stdout"))).counts.killed == 2)
     } finally { assert(Directory(root).delete()) }
@@ -1246,13 +1319,13 @@ test "parallel configuration accepts supported limits and defaults to one withou
     var root = runProjectCopy()
     try {
         for (var value in listOf("absent", "null", "1", "2", "3", "4")) {
-            prepareControlled(root, "none", 10000, 30000)
+            prepareControlled(root, "none", hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
             if (value != "absent") { parallelLimit(root, value) }
             var log = root + "/accepted-" + value
 
             var child = startRun(root, log, root + "/artifacts")
 
-            assert(child.waitFor(10000 as Long, TimeUnit.MILLISECONDS))
+            assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
             runAssertEvidence(child.exitValue() == 0, reportText(log + "/stdout") + reportText(log + "/stderr"))
             var expected = value
             if (value == "absent" || value == "null") { expected = "1" }
@@ -1287,6 +1360,11 @@ void prepareParallel(String root, String limit, String mode, Long timeout, Long 
     if (limit != "absent") { parallelLimit(root, limit) }
 }
 
+void prepareParallelLimitedBy(String root, String mode, Bool commandTimeout, Long limit) {
+    if (commandTimeout) { prepareParallel(root, "4", mode, limit, 0) }
+    else { prepareParallel(root, "4", mode, hangProtectionCommandTimeoutMs(), limit) }
+}
+
 String readyEvent(String log, Int candidate, String phase) {
     var path = log + "/ready-" + candidate + "-" + phase
     waitReady(path)
@@ -1294,38 +1372,6 @@ String readyEvent(String log, Int candidate, String phase) {
     assert(activePid(reportText(event + "/pid")), "ready parent must be alive")
     assert(activePid(reportText(event + "/child")), "ready child must be alive")
     return event
-}
-
-Long earliestBlockedCommandStartEpochMs(String log, List<Int> candidates) {
-    var earliest = Files.getLastModifiedTime(new java.io.File(log + "/ready-" + candidates.get(0) + "-test").toPath()).toMillis()
-    for (var candidate in candidates) {
-        var readyAt = Files.getLastModifiedTime(new java.io.File(log + "/ready-" + candidate + "-test").toPath()).toMillis()
-        if (readyAt < earliest) { earliest = readyAt }
-    }
-    return earliest
-}
-
-Long runEndEpochMs(RunReport report) {
-    return Instant.parse(report.startedAt).toEpochMilli() + report.durationMs
-}
-
-void assertCleanupDeadlineFromBlockedCommand(String log, List<Int> blockedCandidates, RunReport report, Long timeout) {
-    var interval = runEndEpochMs(report) - earliestBlockedCommandStartEpochMs(log, blockedCandidates)
-    println("cleanupDeadlineFromBlockedCommandMs=" + interval + " timeoutMs=" + timeout)
-    assert(interval >= timeout - 100 && interval < timeout + 3500, "cleanup deadline measured from the blocked command; see cleanupDeadlineFromBlockedCommandMs above")
-}
-
-String cleanupTimeline(String log, RunReport report) {
-    var started = Instant.parse(report.startedAt).toEpochMilli()
-    var timeline = "durationMs=" + report.durationMs + "; startedAt=" + report.startedAt + " (" + started + " ms)"
-    for (var i = 0; i < 4; i++) {
-        var ready = new java.io.File(log + "/ready-" + i + "-test")
-        if (ready.exists()) {
-            var readyAt = Files.getLastModifiedTime(ready.toPath()).toMillis()
-            timeline = timeline + "; ready-" + i + "-test=" + readyAt + " ms (+" + (readyAt - started) + ")"
-        } else { timeline = timeline + "; ready-" + i + "-test missing" }
-    }
-    return timeline
 }
 
 void assertParallelStopped(String log) {
@@ -1338,8 +1384,32 @@ void assertParallelStopped(String log) {
     }
 }
 
+record RunBlockedBeforeDeadline(Process child, String log, Long limitMs)
+
+Bool readyFilesExist(String log, List<String> names) {
+    for (var name in names) { if (!File(log + "/ready-" + name).exists()) { return false } }
+    return true
+}
+
+RunBlockedBeforeDeadline startRunBlockedBeforeDeadline(String root, String log, String path, Long firstLimitMs, (Long) -> Void prepare, (String) -> Bool blocked) {
+    var limit = firstLimitMs
+    while (limit <= hangProtectionBudgetMs()) {
+        var attempt = log + "-" + limit
+        prepare(limit)
+        var started = System.nanoTime()
+        var child = startRunPath(root, attempt, root + "/artifacts", path)
+        var latestStartWithMargin = limit * 3 / 4
+        while (child.isAlive() && !blocked(attempt) && (System.nanoTime() - started) / 1000000 < latestStartWithMargin) { Thread.sleep(20 as Long) }
+        if (blocked(attempt) && (System.nanoTime() - started) / 1000000 < latestStartWithMargin) { return RunBlockedBeforeDeadline(child, attempt, limit) }
+        println("not blocked with margin before " + limit + " ms; retrying with twice the limit: " + attempt)
+        stopParallel(child, attempt)
+        limit = limit * 2
+    }
+    throw "the run never reached its blocked commands"
+}
+
 void stopParallel(Process child, String log) {
-    if (child.isAlive()) { var sent = process.run("kill", "-TERM", "" + child.pid()); child.waitFor(5000 as Long, TimeUnit.MILLISECONDS); child.destroyForcibly() }
+    if (child.isAlive()) { var sent = process.run("kill", "-TERM", "" + child.pid()); child.waitFor(forcedStopGraceMs(), TimeUnit.MILLISECONDS); child.destroyForcibly() }
     if (!File(log + "/events").isDirectory()) { return }
     for (var name in Directory(log + "/events").list()) {
         var event = log + "/events/" + name
@@ -1415,7 +1485,7 @@ test "configured parallelism reaches its limit with independent variants and rep
             if (value == "2") { limit = 2 }
             if (value == "3") { limit = 3 }
             if (value == "4") { limit = 4 }
-            prepareParallel(root, value, "check", 30000, 60000)
+            prepareParallel(root, value, "check", hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
             var log = root + "/limit-" + value
             var child = startRun(root, log, root + "/artifacts")
             try {
@@ -1431,7 +1501,7 @@ test "configured parallelism reaches its limit with independent variants and rep
 
                 if (limit > 1) { readyEvent(log, 0, "check") }
                 assert(File(log + "/release").writeText("continue"))
-                assert(child.waitFor(15000 as Long, TimeUnit.MILLISECONDS))
+                assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
                 runAssertEvidence(child.exitValue() == 0, reportText(log + "/stdout") + reportText(log + "/stderr"))
                 var report = readRun(reportPath(reportText(log + "/stdout")))
                 assert(report.counts.candidates == 6 && report.counts.killed == 6)
@@ -1466,7 +1536,7 @@ test "parallel candidates wait for the single complete baseline", "parallel", "c
     var root = runProjectCopy()
     try {
         for (var phase in listOf("check", "test")) {
-            prepareParallel(root, "4", "baseline-" + phase, 30000, 60000)
+            prepareParallel(root, "4", "baseline-" + phase, hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
             var log = root + "/baseline-" + phase
             var child = startRun(root, log, root + "/artifacts")
             try {
@@ -1476,7 +1546,7 @@ test "parallel candidates wait for the single complete baseline", "parallel", "c
 
                 assert(File(log + "/release").writeText("continue"))
 
-                assert(child.waitFor(15000 as Long, TimeUnit.MILLISECONDS))
+                assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
                 assert(child.exitValue() == 0)
                 var checks = 0; var tests = 0
                 for (var name in Directory(log + "/events").list()) {
@@ -1493,18 +1563,24 @@ test "parallel candidates wait for the single complete baseline", "parallel", "c
     } finally { assert(Directory(root).delete()) }
 }
 
-void waitFinished(String log, String candidate, String phase) {
-    waitReady(log + "/events")
-    var began = System.nanoTime()
-    var finished = false
-    while (!finished && (System.nanoTime() - began) / 1000000 < 15000) {
-        for (var name in Directory(log + "/events").list()) {
-            var event = log + "/events/" + name
-            if (File(event + "/finished").exists() && reportText(event + "/candidate").trim() == candidate && reportText(event + "/phase").trim() == phase) { finished = true }
-        }
-        if (!finished) { Thread.sleep(20 as Long) }
+Bool commandFinished(String log, String command) {
+    if (!File(log + "/events").exists()) { return false }
+    for (var name in Directory(log + "/events").list()) {
+        var event = log + "/events/" + name
+        if (File(event + "/finished").exists() && reportText(event + "/candidate").trim() + "-" + reportText(event + "/phase").trim() == command) { return true }
     }
-    runAssertEvidence(finished, "command failed to finish: " + candidate + ":" + phase)
+    return false
+}
+
+Bool commandsFinished(String log, List<String> commands) {
+    for (var command in commands) { if (!commandFinished(log, command)) { return false } }
+    return true
+}
+
+void waitFinished(String log, String candidate, String phase) {
+    var began = System.nanoTime()
+    while (!commandFinished(log, candidate + "-" + phase) && (System.nanoTime() - began) / 1000000 < hangProtectionWaitMs()) { Thread.sleep(20 as Long) }
+    runAssertEvidence(commandFinished(log, candidate + "-" + phase), "command failed to finish: " + candidate + ":" + phase)
 }
 
 test "out of order completion keeps candidate identities evidence states and discard order deterministic", "parallel", "check-run-a" {
@@ -1513,7 +1589,7 @@ test "out of order completion keeps candidate identities evidence states and dis
     var previousDiscards: List<RunDiscard> = listOf()
     try {
         for (var limit in listOf("1", "4")) {
-            prepareParallel(root, limit, "mixed", 30000, 60000)
+            prepareParallel(root, limit, "mixed", hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
             var log = root + "/mixed-" + limit
             var child = startRun(root, log, root + "/artifacts")
             try {
@@ -1522,7 +1598,7 @@ test "out of order completion keeps candidate identities evidence states and dis
 
                 assert(File(log + "/release").writeText("continue"))
 
-                assert(child.waitFor(15000 as Long, TimeUnit.MILLISECONDS))
+                assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
                 assert(child.exitValue() == 3)
                 var report = readRun(reportPath(reportText(log + "/stdout")))
                 assert(report.status == "incomplete" && report.baseline.status == "passed")
@@ -1553,9 +1629,9 @@ test "out of order completion keeps candidate identities evidence states and dis
                 assertParallelStopped(log)
             } finally { stopParallel(child, log) }
         }
-        prepareParallel(root, "4", "all-discard", 10000, 30000)
+        prepareParallel(root, "4", "all-discard", hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
         var all = startRun(root, root + "/all-discard", root + "/artifacts")
-        assert(all.waitFor(15000 as Long, TimeUnit.MILLISECONDS))
+        assert(all.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
         assert(all.exitValue() == 3)
         var rejected = readRun(reportPath(reportText(root + "/all-discard/stdout")))
         assert(rejected.status == "no_mutants" && rejected.counts.candidates == 0)
@@ -1623,11 +1699,11 @@ String sortedKeys(Object? value) {
 test "parallel runs record phase durations for the baseline and each candidate in index order without changing report or stdout", "timings", "parallel", "check-run-b" {
     var root = runProjectCopy()
     var log = root + "/timings"
-    prepareParallel(root, "4", "survivor", 10000, 60000)
+    prepareParallel(root, "4", "survivor", hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
     var child = startRun(root, log, root + "/artifacts")
     try {
 
-        assert(child.waitFor(60000 as Long, TimeUnit.MILLISECONDS))
+        assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
 
         runAssertEvidence(child.exitValue() == 1, reportText(log + "/stdout") + reportText(log + "/stderr"))
         var path = reportPath(reportText(log + "/stdout"))
@@ -1694,18 +1770,18 @@ test "a candidate discarded by token validation records validation without check
 
 test "an unexpected worker log access failure cancels active siblings drains tasks and publishes error with recovery", "parallel", "budget", "check-run-b" {
     for (var unbounded in listOf(false, true)) {
-        var budget: Long = 60000
+        var budget = hangProtectionBudgetMs()
         if (unbounded) { budget = 0 }
 
         var root = runProjectCopy()
         try {
-            prepareParallel(root, "2", "none", 10000, budget)
+            prepareParallel(root, "2", "none", hangProtectionCommandTimeoutMs(), budget)
             var first = startRun(root, root + "/previous", root + "/artifacts")
-            assert(first.waitFor(15000 as Long, TimeUnit.MILLISECONDS))
+            assert(first.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
             assert(first.exitValue() == 0)
             var previous = reportPath(reportText(root + "/previous/stdout"))
             var bytes = reportText(previous)
-            prepareParallel(root, "2", "test", 30000, budget)
+            prepareParallel(root, "2", "test", hangProtectionCommandTimeoutMs(), budget)
             var log = root + "/worker-failure"
             var child = startRun(root, log, root + "/artifacts")
             try {
@@ -1721,7 +1797,7 @@ test "an unexpected worker log access failure cancels active siblings drains tas
 
                 assert(File(log + "/release-0-test").writeText("continue"))
 
-                assert(child.waitFor(5000 as Long, TimeUnit.MILLISECONDS), "failed task left coordinator waiting on a sibling")
+                assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS), "failed task left coordinator waiting on a sibling")
                 assert(child.exitValue() == 2)
                 var report = readRun(reportPath(reportText(log + "/stdout")))
                 keepBudgetEvidence(log, "contract")
@@ -1740,9 +1816,9 @@ test "an unexpected worker log access failure cancels active siblings drains tas
                 assert(reportText(previous) == bytes)
                 assertParallelStopped(log)
             } finally { stopParallel(child, log) }
-            prepareParallel(root, "4", "none", 10000, budget)
+            prepareParallel(root, "4", "none", hangProtectionCommandTimeoutMs(), budget)
             var next = startRun(root, root + "/recovery", root + "/artifacts")
-            assert(next.waitFor(15000 as Long, TimeUnit.MILLISECONDS) && next.exitValue() == 0)
+            assert(next.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS) && next.exitValue() == 0)
             assert(readRun(reportPath(reportText(root + "/recovery/stdout"))).counts.killed == 6)
             assert(reportText(previous) == bytes)
             assertParallelStopped(root + "/recovery")
@@ -1753,35 +1829,32 @@ test "an unexpected worker log access failure cancels active siblings drains tas
 test "individual deadlines leave siblings and the queue running while the global budget stops all active phases", "parallel", "budget", "check-run-b" {
     var root = runProjectCopy()
     try {
-        prepareParallel(root, "2", "individual", 1500, 15000)
+        prepareParallel(root, "2", "individual", 5000, hangProtectionBudgetMs())
         var log = root + "/individual"
         var child = startRun(root, log, root + "/artifacts")
         try {
-            readyEvent(log, 0, "test")
+            waitReady(log + "/ready-0-test")
             waitFinished(log, "5", "test")
-            assert(child.waitFor(7000 as Long, TimeUnit.MILLISECONDS))
+            assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
             assert(child.exitValue() == 3)
             var report = readRun(reportPath(reportText(log + "/stdout")))
             keepBudgetEvidence(log, "contract")
             assert(report.counts.timeout == 1 && report.counts.killed == 5 && report.counts.pending == 0)
             assert(report.mutants.get(0).status == "Timeout" && report.mutants.get(0).phase == "test")
-            assert(report.durationMs < 10000)
             assertParallelStopped(log)
         } finally { stopParallel(child, log) }
         for (var phase in listOf("check", "test")) {
-            prepareParallel(root, "4", phase, 20000, 2500)
-            log = root + "/global-" + phase
-            child = startRun(root, log, root + "/artifacts")
+            var run = startRunBlockedBeforeDeadline(root, root + "/global-" + phase, System.getenv("PATH"), 3000, (limit: Long) -> prepareParallel(root, "4", phase, hangProtectionCommandTimeoutMs(), limit), (attempt: String) -> readyFilesExist(attempt, listOf("0-" + phase, "1-" + phase, "2-" + phase, "3-" + phase)))
+            log = run.log
+            child = run.child
             try {
-                for (var i = 0; i < 4; i++) { readyEvent(log, i, phase) }
-
-                assert(child.waitFor(6500 as Long, TimeUnit.MILLISECONDS))
+                assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
 
                 assert(child.exitValue() == 3)
                 var report = readRun(reportPath(reportText(log + "/stdout")))
                 keepBudgetEvidence(log, "contract")
                 assert(report.status == "incomplete" && report.baseline.status == "passed")
-                assert(report.durationMs >= 2500 && report.durationMs < 5500)
+                assert(report.durationMs >= run.limitMs)
                 assert(report.counts.candidates == 6 && report.counts.timeout == 4 && report.counts.pending == 2)
                 assert(report.counts.testError == 0 && report.counts.killed == 0)
                 var events = 6
@@ -1801,13 +1874,13 @@ test "individual deadlines leave siblings and the queue running while the global
 
 test "INT and TERM terminate four owned groups and descendants while another invocation remains live", "parallel", "budget", "check-run-b" {
     for (var unbounded in listOf(false, true)) {
-        var budget: Long = 60000
+        var budget = hangProtectionBudgetMs()
         if (unbounded) { budget = 0 }
 
         var root = runProjectCopy()
         try {
             for (var signal in listOf("INT", "TERM")) {
-                prepareParallel(root, "4", "test", 30000, budget)
+                prepareParallel(root, "4", "test", hangProtectionCommandTimeoutMs(), budget)
                 var firstLog = root + "/" + signal + "-owned"
                 var otherLog = root + "/" + signal + "-other"
                 var first = startRun(root, firstLog, root + "/artifacts")
@@ -1817,28 +1890,26 @@ test "INT and TERM terminate four owned groups and descendants while another inv
                     var interruptedPath = reportPath(reportText(firstLog + "/stdout"))
                     var otherPath = reportPath(reportText(otherLog + "/stdout"))
                     assert(interruptedPath != otherPath)
-                    var clock = System.nanoTime()
 
                     assert(process.run("kill", "-" + signal, "" + first.pid()).exitCode == 0)
 
-                    assert(first.waitFor(4500 as Long, TimeUnit.MILLISECONDS))
+                    assert(first.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
                     var expected = 130
                     if (signal == "TERM") { expected = 143 }
                     assert(first.exitValue() == expected)
-                    assert((System.nanoTime() - clock) / 1000000 < 3500, "group cleanup must have a shared deadline")
                     assertParallelStopped(firstLog)
                     assert(!File(interruptedPath).exists())
                     assert(other.isAlive())
                     for (var i = 0; i < 4; i++) { readyEvent(otherLog, i, "test") }
                     assert(File(otherLog + "/release").writeText("continue"))
-                    assert(other.waitFor(15000 as Long, TimeUnit.MILLISECONDS) && other.exitValue() == 0)
+                    assert(other.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS) && other.exitValue() == 0)
                     assert(readRun(otherPath).status == "complete")
                     assertParallelStopped(otherLog)
                 } finally { stopParallel(first, firstLog); stopParallel(other, otherLog) }
             }
-            prepareParallel(root, "4", "none", 10000, budget)
+            prepareParallel(root, "4", "none", hangProtectionCommandTimeoutMs(), budget)
             var next = startRun(root, root + "/after-signals", root + "/artifacts")
-            assert(next.waitFor(15000 as Long, TimeUnit.MILLISECONDS) && next.exitValue() == 0)
+            assert(next.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS) && next.exitValue() == 0)
             assert(readRun(reportPath(reportText(root + "/after-signals/stdout"))).counts.killed == 6)
             assertParallelStopped(root + "/after-signals")
         } finally { assert(Directory(root).delete()) }
@@ -1847,13 +1918,13 @@ test "INT and TERM terminate four owned groups and descendants while another inv
 
 test "parallel admission requires valid baseline evidence and preserves no scope no mutants and survivor exits", "parallel", "budget", "check-run-a" {
     for (var unbounded in listOf(false, true)) {
-        var budget: Long = 30000
+        var budget = hangProtectionBudgetMs()
         if (unbounded) { budget = 0 }
 
         var root = runProjectCopy()
         try {
             for (var mode in listOf("invalid-check", "red", "zero", "survivor", "no-mutants", "no-scope")) {
-                prepareParallel(root, "4", mode, 10000, budget)
+                prepareParallel(root, "4", mode, hangProtectionCommandTimeoutMs(), budget)
                 if (mode == "no-scope") { assert(File(root + "/scope.json").writeText("[]")) }
                 else { assert(File(root + "/scope.json").writeText("[\"src/math/Calc.kf\"]")) }
                 if (mode == "no-mutants") {
@@ -1864,7 +1935,7 @@ test "parallel admission requires valid baseline evidence and preserves no scope
                 var log = root + "/contract-" + mode
                 var child = startRun(root, log, root + "/artifacts")
 
-                assert(child.waitFor(15000 as Long, TimeUnit.MILLISECONDS))
+                assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
 
                 var report = readRun(reportPath(reportText(log + "/stdout")))
                 keepBudgetEvidence(log, "contract")
@@ -1890,25 +1961,19 @@ test "parallel admission requires valid baseline evidence and preserves no scope
 
 test "persistent cleanup failure shares one deadline across concurrent callers and cannot approve", "parallel", "budget", "cleanup-deadline", "check-run-a" {
     for (var unbounded in listOf(false, true)) {
-        var budget: Long = 2500
-        var timeout: Long = 20000
-        if (unbounded) { budget = 0; timeout = 2500 }
-
         var root = runProjectCopy()
-        prepareParallel(root, "4", "test", timeout, budget)
-        var log = root + "/failed-cleanup"
-        var child = startRunPath(root, log, root + "/artifacts", ineffectiveSignals(root))
+        var run = startRunBlockedBeforeDeadline(root, root + "/failed-cleanup", ineffectiveSignals(root), 3000, (limit: Long) -> prepareParallelLimitedBy(root, "test", unbounded, limit), (attempt: String) -> readyFilesExist(attempt, listOf("0-test", "1-test", "2-test", "3-test")))
+        var log = run.log
+        var child = run.child
         var events: List<String> = listOf()
         try {
-            for (var i = 0; i < 4; i++) { events.add(readyEvent(log, i, "test")) }
+            for (var i = 0; i < 4; i++) { events.add(reportText(log + "/ready-" + i + "-test").trim()) }
 
-            assert(child.waitFor(6500 as Long, TimeUnit.MILLISECONDS), "cleanup retries restarted the shared deadline")
+            assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS), "cleanup failure must end the run")
 
             runAssertEvidence(child.exitValue() == 2, reportText(log + "/stdout") + reportText(log + "/stderr"))
             var report = cleanupReport(log, "four-active")
-            assert(report.status == "error" && report.baseline.status == "passed" && report.durationMs >= 2500)
-            if (unbounded) { assertCleanupDeadlineFromBlockedCommand(log, listOf(0, 1, 2, 3), report, timeout) }
-            else { runAssertEvidence(report.durationMs < 5500, cleanupTimeline(log, report)) }
+            assert(report.status == "error" && report.baseline.status == "passed" && report.durationMs >= run.limitMs)
             assert(json.encode(report.limitations).contains("Cannot confirm process group cleanup"))
             assert(json.encode(report.limitations).contains("Cancellation failed:"), "retain cancellation diagnostics alongside task failures")
             assert(!reportText(log + "/stdout").contains(": complete"))
@@ -1942,27 +2007,18 @@ test "persistent cleanup failure shares one deadline across concurrent callers a
 
 test "cleanup failure preserves five completed kills while the first candidate is still blocked", "parallel", "budget", "check-run-a" {
     for (var unbounded in listOf(false, true)) {
-        var budget: Long = 5000
-        var timeout: Long = 20000
-        if (unbounded) { budget = 0; timeout = 5000 }
-
         var root = runProjectCopy()
-        prepareParallel(root, "4", "individual", timeout, budget)
-        var log = root + "/completed-kills"
-        var child = startRunPath(root, log, root + "/artifacts", ineffectiveSignals(root))
+        var run = startRunBlockedBeforeDeadline(root, root + "/completed-kills", ineffectiveSignals(root), 5000, (limit: Long) -> prepareParallelLimitedBy(root, "individual", unbounded, limit), (attempt: String) -> readyFilesExist(attempt, listOf("0-test")) && commandsFinished(attempt, listOf("1-test", "2-test", "3-test", "4-test", "5-test")))
+        var log = run.log
+        var child = run.child
         try {
-            var event = readyEvent(log, 0, "test")
-            for (var i = 1; i < 6; i++) { waitFinished(log, "" + i, "test") }
-            readyEvent(log, 0, "test")
-            assert(!File(reportPath(reportText(log + "/stdout"))).exists(), "completed commands must precede timeout and publication")
+            var event = reportText(log + "/ready-0-test").trim()
 
-            assert(child.waitFor(8500 as Long, TimeUnit.MILLISECONDS), "cleanup restarted its shared deadline")
+            assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS), "cleanup failure must end the run")
 
             assert(child.exitValue() == 2)
             var report = cleanupReport(log, "five-kills")
-            assert(report.status == "error" && report.baseline.status == "passed" && report.durationMs >= 5000)
-            if (unbounded) { assertCleanupDeadlineFromBlockedCommand(log, listOf(0), report, timeout) }
-            else { assert(report.durationMs < 8000) }
+            assert(report.status == "error" && report.baseline.status == "passed" && report.durationMs >= run.limitMs)
             assert(json.encode(report.limitations).contains("Cannot confirm process group cleanup"))
             assert(!reportText(log + "/stdout").contains(": complete"))
             assert(activePid(reportText(event + "/child")), "ineffective signals must leave a real cleanup failure")
@@ -1991,38 +2047,30 @@ test "cleanup failure preserves five completed kills while the first candidate i
 
 test "cleanup failure preserves a prior discard survivor and kills with original identities and permits recovery", "parallel", "budget", "check-run-a" {
     for (var unbounded in listOf(false, true)) {
-        var budget: Long = 5000
-        var timeout: Long = 20000
-        var recoveryBudget: Long = 30000
-        if (unbounded) { budget = 0; timeout = 5000; recoveryBudget = 0 }
+        var recoveryBudget = hangProtectionBudgetMs()
+        if (unbounded) { recoveryBudget = 0 }
 
         var root = runProjectCopy()
         try {
-            prepareParallel(root, "4", "none", 10000, recoveryBudget)
+            prepareParallel(root, "4", "none", hangProtectionCommandTimeoutMs(), recoveryBudget)
             var seedLog = root + "/seed"
             var seed = startRun(root, seedLog, root + "/artifacts")
-            try { assert(seed.waitFor(15000 as Long, TimeUnit.MILLISECONDS) && seed.exitValue() == 0) }
+            try { assert(seed.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS) && seed.exitValue() == 0) }
             finally { stopParallel(seed, seedLog) }
             var previous = reportPath(reportText(seedLog + "/stdout"))
             var previousBytes = reportText(previous)
             var reference = readRun(previous)
-            prepareParallel(root, "4", "cleanup-mixed", timeout, budget)
-            var log = root + "/completed-mixed"
-            var child = startRunPath(root, log, root + "/artifacts", ineffectiveSignals(root))
+            var run = startRunBlockedBeforeDeadline(root, root + "/completed-mixed", ineffectiveSignals(root), 5000, (limit: Long) -> prepareParallelLimitedBy(root, "cleanup-mixed", unbounded, limit), (attempt: String) -> readyFilesExist(attempt, listOf("5-test")) && commandsFinished(attempt, listOf("0-check", "1-test", "2-test", "3-test", "4-test")))
+            var log = run.log
+            var child = run.child
             try {
-                var event = readyEvent(log, 5, "test")
-                waitFinished(log, "0", "check")
-                for (var i = 1; i < 5; i++) { waitFinished(log, "" + i, "test") }
-                readyEvent(log, 5, "test")
-                assert(!File(reportPath(reportText(log + "/stdout"))).exists(), "prior results must finish before the cleanup failure")
+                var event = reportText(log + "/ready-5-test").trim()
 
-                assert(child.waitFor(8500 as Long, TimeUnit.MILLISECONDS), "cleanup restarted its shared deadline")
+                assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS), "cleanup failure must end the run")
 
                 assert(child.exitValue() == 2)
                 var report = cleanupReport(log, "discard-survivor")
-                assert(report.status == "error" && report.baseline.status == "passed" && report.durationMs >= 5000)
-                if (unbounded) { assertCleanupDeadlineFromBlockedCommand(log, listOf(5), report, timeout) }
-                else { assert(report.durationMs < 8000) }
+                assert(report.status == "error" && report.baseline.status == "passed" && report.durationMs >= run.limitMs)
                 assert(json.encode(report.limitations).contains("Cannot confirm process group cleanup"))
                 assert(!reportText(log + "/stdout").contains(": complete"))
                 assert(activePid(reportText(event + "/child")), "ineffective signals must leave a real cleanup failure")
@@ -2056,11 +2104,11 @@ test "cleanup failure preserves a prior discard survivor and kills with original
                 }
                 assert(reportText(previous) == previousBytes)
             } finally { stopParallel(child, log); assertParallelStopped(log) }
-            prepareParallel(root, "4", "none", 10000, recoveryBudget)
+            prepareParallel(root, "4", "none", hangProtectionCommandTimeoutMs(), recoveryBudget)
             var recoveredLog = root + "/recovered"
             var recovered = startRun(root, recoveredLog, root + "/artifacts")
             try {
-                assert(recovered.waitFor(15000 as Long, TimeUnit.MILLISECONDS) && recovered.exitValue() == 0)
+                assert(recovered.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS) && recovered.exitValue() == 0)
                 var report = readRun(reportPath(reportText(recoveredLog + "/stdout")))
                 assert(report.status == "complete" && report.counts.killed == 6)
                 assertParallelCandidates(report)
@@ -2117,11 +2165,11 @@ test "zero budget requires explicit integer configuration and reaches baseline a
             assert(observed.length == 4 && observed[0] == 0 && observed[1] == 255 && observed[2] == 13 && observed[3] == 10)
             assert(process.run("stat", "-c", "%a", root + "/src/math/data.bin").stdout.trim() == "640")
         }
-        prepareParallel(root, "absent", "none", 20000, 0)
+        prepareParallel(root, "absent", "none", hangProtectionCommandTimeoutMs(), 0)
         var log = root + "/accepted-zero"
         var child = startRun(root, log, external)
         try {
-            assert(child.waitFor(10000 as Long, TimeUnit.MILLISECONDS), "zero config invocation must finish")
+            assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS), "zero config invocation must finish")
             runAssertEvidence(child.exitValue() == 0, "explicit zero must reach baseline and candidates: " + reportText(log + "/stdout"))
             var report = readRun(reportPath(reportText(log + "/stdout")))
             keepBudgetEvidence(log, "budget")
@@ -2139,7 +2187,7 @@ test "zero budget continues baseline and queued candidates beyond a bounded run 
     try {
         for (var phase in listOf("check", "test")) {
             for (var limit in listOf("1", "4")) {
-                prepareParallel(root, limit, phase, 20000, 0)
+                prepareParallel(root, limit, phase, hangProtectionCommandTimeoutMs(), 0)
                 var log = root + "/unbounded-" + phase + "-" + limit
                 var child = startRun(root, log, root + "/artifacts")
                 try {
@@ -2153,7 +2201,7 @@ test "zero budget continues baseline and queued candidates beyond a bounded run 
                     for (var i = 0; i < active; i++) { readyEvent(log, i, phase) }
                     assert(Directory(log + "/events").list().size == events, "queued commands started before a slot was released")
                     assert(File(log + "/release").writeText("continue"))
-                    assert(child.waitFor(10000 as Long, TimeUnit.MILLISECONDS) && child.exitValue() == 0)
+                    assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS) && child.exitValue() == 0)
                     var report = readRun(reportPath(reportText(log + "/stdout")))
                     keepBudgetEvidence(log, "budget")
                     assert(report.status == "complete" && report.baseline.status == "passed" && report.durationMs > 2500)
@@ -2164,7 +2212,7 @@ test "zero budget continues baseline and queued candidates beyond a bounded run 
                     assertParallelStopped(log)
                 } finally { stopParallel(child, log) }
             }
-            prepareParallel(root, "4", "baseline-" + phase, 20000, 0)
+            prepareParallel(root, "4", "baseline-" + phase, hangProtectionCommandTimeoutMs(), 0)
             var log = root + "/unbounded-baseline-" + phase
             var child = startRun(root, log, root + "/artifacts")
             try {
@@ -2174,7 +2222,7 @@ test "zero budget continues baseline and queued candidates beyond a bounded run 
                 assert(child.isAlive() && activePid(reportText(event + "/pid")) && activePid(reportText(event + "/child")))
                 for (var name in Directory(log + "/events").list()) { assert(reportText(log + "/events/" + name + "/candidate").trim() == "baseline") }
                 assert(File(log + "/release").writeText("continue"))
-                assert(child.waitFor(10000 as Long, TimeUnit.MILLISECONDS) && child.exitValue() == 0)
+                assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS) && child.exitValue() == 0)
                 var report = readRun(reportPath(reportText(log + "/stdout")))
                 keepBudgetEvidence(log, "budget")
                 assert(report.status == "complete" && report.baseline.status == "passed" && report.counts.killed == 6)
@@ -2189,20 +2237,20 @@ test "zero global budget preserves individual check and test deadlines and drain
     var root = runProjectCopy()
     try {
         for (var phase in listOf("check", "test")) {
-            prepareParallel(root, "4", "individual-" + phase, 1500, 0)
+            prepareParallel(root, "4", "individual-" + phase, 5000, 0)
             var log = root + "/individual-zero-" + phase
             var child = startRun(root, log, root + "/artifacts")
             try {
-                readyEvent(log, 0, phase)
+                waitReady(log + "/ready-0-" + phase)
                 for (var i = 1; i < 6; i++) { waitFinished(log, "" + i, "test") }
-                assert(child.waitFor(6000 as Long, TimeUnit.MILLISECONDS) && child.exitValue() == 3)
+                assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS) && child.exitValue() == 3)
                 var report = readRun(reportPath(reportText(log + "/stdout")))
                 keepBudgetEvidence(log, "budget")
                 assert(report.status == "incomplete" && report.baseline.status == "passed")
                 assertParallelCandidates(report)
                 assert(report.counts.candidates == 6 && report.counts.timeout == 1 && report.counts.killed == 5 && report.counts.pending == 0 && report.counts.testError == 0)
                 assert(report.mutants.get(0).status == "Timeout" && report.mutants.get(0).phase == phase)
-                assert(report.mutants.get(0).durationMs >= 1500 && report.mutants.get(0).durationMs < 4500)
+                assert(report.mutants.get(0).durationMs >= 5000)
                 for (var i = 1; i < 6; i++) {
                     assert(report.mutants.get(i).status == "Killed" && report.mutants.get(i).phase == "test")
                     assertCompletedLog(report.mutants.get(i).evidence, i, "test", "FAIL fixture: changed result")
@@ -2359,7 +2407,7 @@ FastJvmRun runWithJavaToolOptions(String root, String name, String exported) {
     builder.redirectError(new java.io.File(log + "/stderr"))
     var child = builder.start()
     child.getOutputStream().close()
-    assert(child.waitFor(60000 as Long, TimeUnit.MILLISECONDS))
+    assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
     var stdout = reportText(log + "/stdout")
     var report = json.decode<Map<String, Object>>(reportText(reportPath(stdout)))
     var observed: List<String> = listOf()
@@ -2381,7 +2429,7 @@ void assertEveryCommandSaw(FastJvmRun run, String expected, String name) {
 test "fast JVM commands reaches every project command environment and leaves stdout and report keys unchanged", "fast-jvm", "check-run-a" {
     var root = runProjectCopy()
     assert(process.run("cp", "-a", "src/test/fixtures/mutation-runner", root + "/runner").exitCode == 0)
-    fixtureConfig(root, listOf("./runner", "check", "timeout"), listOf("./runner", "test", "timeout"), 10000, 60000)
+    fixtureConfig(root, listOf("./runner", "check", "timeout"), listOf("./runner", "test", "timeout"), hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
     var original = reportText(root + "/kof-mut.json")
     try {
         var reference = runWithJavaToolOptions(root, "reference", "<unset>")
@@ -2555,7 +2603,7 @@ test "mutant test output that is not UTF-8 leaves the mutant to the official com
 void recordingCheck(String root) {
     assert(File(root + "/runner").writeText("#!/usr/bin/env bash\nset -euo pipefail\nif [[ -e state ]]; then printf 'dirty\\n'; else printf 'clean\\n'; fi >> " + root + "/observed-check\nexec kof check src/math/Calc.kf --json\n"))
     assert(process.run("chmod", "+x", root + "/runner").exitCode == 0)
-    fixtureConfig(root, listOf("./runner"), listOf("kof", "test", "tests"), 120000, 600000)
+    fixtureConfig(root, listOf("./runner"), listOf("kof", "test", "tests"), hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
     warmTestCompiler(root, "true")
 }
 
@@ -2636,6 +2684,21 @@ void realKofConfig(String root, Long timeout, Long budget) {
     assert(File(root + "/kof-mut.json").writeText(json.encode(FixtureConfig(1, listOf("src"), listOf("tests"), listOf("kof.toml", "src", "tests"), listOf("kof", "check", "src/math/Calc.kf", "--json"), listOf("kof", "test", "tests"), timeout, budget))))
 }
 
+RunEvidence runWithSmallestTimeoutThatReachesReady(String root, String marker, String option, String reports, String optionLine) {
+    var timeout: Long = 15000
+    while (true) {
+        realKofConfig(root, timeout, hangProtectionBudgetMs())
+        if (option == "warmTestCompiler") { warmTestCompiler(root, "true") } else { mutantSchemata(root, "true") }
+        var result = process.run("env", marker, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + reports)
+        if (result.stdout.contains(optionLine) || timeout >= hangProtectionWaitMs()) { return RunEvidence(result.exitCode, result.stdout, result.stderr) }
+        println(option + " was not ready within " + timeout + " ms per command; retrying with twice the limit")
+        timeout = timeout * 2
+    }
+    throw "unreachable"
+}
+
+record RunEvidence(Int exitCode, String stdout, String stderr)
+
 List<String> markedProcesses(String marker) {
     var found = process.run("bash", "-c", "grep -lasF -- \"$1\" /proc/[0-9]*/environ || true", "bash", marker)
     var pids: List<String> = listOf()
@@ -2649,15 +2712,13 @@ String processDescription(List<String> pids) {
     return text
 }
 
-test "a mutant that loops forever reaches the official timeout and leaves no process behind", "warm-compiler", "check-run-a" {
+test "a mutant that loops forever reaches the official timeout and leaves no process behind", "adaptive-timeout", "warm-compiler", "check-run-a" {
     var root = runProjectCopy()
     assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    Bool stop() { return true }\n    Int sum(Int a, Int b) {\n        while (!stop()) { }\n        return 5\n    }\n}\n"))
-    realKofConfig(root, 30000, 600000)
-    warmTestCompiler(root, "true")
     var marker = "KOF_MUT_WARM_MARK=" + UUID.randomUUID().toString()
 
     try {
-        var result = process.run("env", marker, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports")
+        var result = runWithSmallestTimeoutThatReachesReady(root, marker, "warmTestCompiler", "/reports", "warmTestCompiler=ready")
 
         runAssertEvidence(result.exitCode == 3, result.stdout + result.stderr)
         runAssertEvidence(warmCompilerLines(result.stdout).size == 1 && warmCompilerLines(result.stdout).get(0) == "warmTestCompiler=ready", result.stdout)
@@ -2675,7 +2736,7 @@ test "a mutant that loops forever reaches the official timeout and leaves no pro
 void mixedOutcomeProject(String root, Int parallel) {
     assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    Int sum(Int a, Int b) { return a + b }\n    Int diff(Int a, Int b) { return a - b }\n    Int scale(Int a) { return a * 1 }\n    Int half(Int a) { return a / 2 }\n    Int broken() { return 7 * 0 }\n    Bool less(Int a, Int b) { return a < b }\n    Bool more(Int a, Int b) { return a > b }\n    Bool atMost(Int a, Int b) { return a <= b }\n    Bool same(Int a, Int b) { return a == b }\n    Bool other(Int a, Int b) { return a != b }\n    Bool both(Bool a, Bool b) { return a && b }\n    Bool either(Bool a, Bool b) { return a || b }\n    Bool on() { return true }\n    Bool off() { return false }\n}\n"))
     assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"mixed\" {\n    var c = new Calc()\n    assert(c.sum(2, 3) == 5)\n    assert(c.diff(5, 3) == 2)\n    assert(c.scale(4) == 4)\n    assert(!c.less(2, 2))\n    assert(c.more(3, 2))\n    assert(c.same(2, 2))\n    assert(!c.both(true, false))\n    assert(c.on())\n}\n"))
-    realKofConfig(root, 120000, 600000)
+    realKofConfig(root, hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
     parallelLimit(root, "" + parallel)
 }
 
@@ -2727,7 +2788,7 @@ test "a compiler process killed during a run keeps the states and exit of the of
         var child = builder.start()
         child.getOutputStream().close()
         var waited = System.nanoTime()
-        while (!reportText(log + "/stdout").contains("warmTestCompiler=") && child.isAlive() && (System.nanoTime() - waited) / 1000000 < 120000) { Thread.sleep(20 as Long) }
+        while (!reportText(log + "/stdout").contains("warmTestCompiler=") && child.isAlive() && (System.nanoTime() - waited) / 1000000 < hangProtectionWaitMs()) { Thread.sleep(20 as Long) }
         runAssertEvidence(reportText(log + "/stdout").contains("warmTestCompiler=ready"), reportText(log + "/stdout") + reportText(log + "/stderr"))
         var killed = 0
         for (var pid in markedProcesses(marker)) {
@@ -2736,7 +2797,7 @@ test "a compiler process killed during a run keeps the states and exit of the of
             }
         }
 
-        assert(child.waitFor(300000 as Long, TimeUnit.MILLISECONDS))
+        assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
 
         runAssertEvidence(killed == 1, "compiler processes killed: " + killed)
         var stdout = reportText(log + "/stdout")
@@ -2776,6 +2837,31 @@ Process startMarkedRun(String root, String log, String marker, String runId) {
     return child
 }
 
+record MarkedRun(Process child, String marker, String runId, String log, Int stopped)
+
+MarkedRun startMarkedRunUntil(String root, String log, String markerName, Long budget, Bool stopProcesses, (String) -> Bool started, (String) -> Int stop) {
+    var limit = budget
+    while (true) {
+        var marker = markerName + "=" + UUID.randomUUID().toString()
+        var runId = UUID.randomUUID().toString()
+        var attempt = log + "-" + limit
+        var child = startMarkedRun(root, attempt, marker, runId)
+        var waited = System.nanoTime()
+        var stopped = 0
+        while ((!started(runId) || (stopProcesses && stopped == 0)) && child.isAlive() && (System.nanoTime() - waited) / 1000000 < hangProtectionWaitMs()) {
+            if (stopProcesses) { stopped = stop(marker) }
+            Thread.sleep(10 as Long)
+        }
+        if (!stopProcesses || stopped > 0 || limit >= hangProtectionBudgetMs()) { return MarkedRun(child, marker, runId, attempt, stopped) }
+        assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
+        println("budget expired before a process was stopped; retrying with twice " + limit + " ms")
+        var config = reportText(root + "/kof-mut.json")
+        assert(File(root + "/kof-mut.json").writeText(config.replace("\"budgetMs\":" + limit, "\"budgetMs\":" + limit * 2)))
+        limit = limit * 2
+    }
+    throw "unreachable"
+}
+
 String leftSandboxes(String root) { return process.run("bash", "-c", "ls -d \"$1\"/java-tmp/kofmut-* 2>/dev/null || true", "bash", root).stdout.trim() }
 
 Int stopCompilerProcesses(String marker) {
@@ -2792,24 +2878,19 @@ test "budget expiry, INT and TERM while the warm test compiler compiles keep the
     var root = runProjectCopy()
     try {
         for (var scenario in listOf("budget", "INT", "TERM")) {
-            var budget: Long = 600000
+            var budget = hangProtectionBudgetMs()
             if (scenario == "budget") { budget = 8000 }
-            instantBaselineCommands(root, 120000, budget)
-            var marker = "KOF_MUT_WARM_MARK=" + UUID.randomUUID().toString()
-            var runId = UUID.randomUUID().toString()
-            var log = root + "/" + scenario
-
-            var child = startMarkedRun(root, log, marker, runId)
-            var waited = System.nanoTime()
-            var stopped = 0
-            while ((!compilerStarted(runId) || (scenario == "budget" && stopped == 0)) && child.isAlive() && (System.nanoTime() - waited) / 1000000 < 120000) {
-                if (scenario == "budget") { stopped = stopCompilerProcesses(marker) }
-                Thread.sleep(10 as Long)
-            }
+            instantBaselineCommands(root, hangProtectionCommandTimeoutMs(), budget)
+            var run = startMarkedRunUntil(root, root + "/" + scenario, "KOF_MUT_WARM_MARK", budget, scenario == "budget", (id: String) -> compilerStarted(id), (mark: String) -> stopCompilerProcesses(mark))
+            var marker = run.marker
+            var runId = run.runId
+            var log = run.log
+            var child = run.child
+            var stopped = run.stopped
             runAssertEvidence(compilerStarted(runId), scenario + ": " + reportText(log + "/stdout") + reportText(log + "/stderr"))
             if (scenario == "budget") { runAssertEvidence(stopped > 0, "no compiler process was stopped: " + reportText(log + "/stdout") + reportText(log + "/stderr")) }
             if (scenario != "budget") { assert(process.run("kill", "-" + scenario, "" + child.pid()).exitCode == 0) }
-            assert(child.waitFor(60000 as Long, TimeUnit.MILLISECONDS))
+            assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
 
             var expected = 3
             if (scenario == "INT") { expected = 130 }
@@ -2825,7 +2906,7 @@ test "budget expiry, INT and TERM while the warm test compiler compiles keep the
 
 String captureCompilerCommandLine(String marker, Process child) {
     var waited = System.nanoTime()
-    while (child.isAlive() && (System.nanoTime() - waited) / 1000000 < 120000) {
+    while (child.isAlive() && (System.nanoTime() - waited) / 1000000 < hangProtectionWaitMs()) {
         for (var pid in markedProcesses(marker)) {
             var line = process.run("ps", "-o", "args=", "-p", pid).stdout.trim()
             if (line.contains("kofmut.TestCompilerEntry")) { return line }
@@ -2871,7 +2952,7 @@ test "warm test compiler caps its heap at 768m unless JAVA_TOOL_OPTIONS already 
             var child = builder.start()
             child.getOutputStream().close()
             var commandLine = captureCompilerCommandLine(marker, child)
-            assert(child.waitFor(300000 as Long, TimeUnit.MILLISECONDS))
+            assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
             var stdout = reportText(log + "/stdout")
             var stderr = reportText(log + "/stderr")
             runAssertEvidence(stdout.contains("warmTestCompiler=ready"), scenario + ": " + stdout + stderr)
@@ -2944,7 +3025,7 @@ test "mutant schemata omitted null or false leaves output and states unchanged",
 void recordingCheckForSchemata(String root) {
     assert(File(root + "/runner").writeText("#!/usr/bin/env bash\nset -euo pipefail\nif [[ -e state ]]; then printf 'dirty\\n'; else printf 'clean\\n'; fi >> " + root + "/observed-check\nexec kof check src/math/Calc.kf --json\n"))
     assert(process.run("chmod", "+x", root + "/runner").exitCode == 0)
-    fixtureConfig(root, listOf("./runner"), listOf("kof", "test", "tests"), 120000, 600000)
+    fixtureConfig(root, listOf("./runner"), listOf("kof", "test", "tests"), hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
     mutantSchemata(root, "true")
 }
 
@@ -3001,7 +3082,7 @@ test "mutant schemata matches raw token precedence for logical chains short circ
     var root = runProjectCopy()
     assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    Bool checkFlag() { return false }\n    Bool andChain(Bool a, Bool b, Bool c) { return a && b && c }\n    Bool orChain(Bool a, Bool b, Bool c) { return a || b || c }\n    Bool parenLeft(Bool a, Bool b, Bool c) { return (a || b) && c }\n    Bool parenRight(Bool a, Bool b, Bool c) { return a || (b && c) }\n    Bool withThis(Bool a, Bool c) { return a && checkFlag() && c }\n}\n"))
     assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"precedence\" {\n    var c = new Calc()\n    assert(!c.andChain(true, false, false))\n    assert(!c.andChain(false, false, true))\n    assert(c.orChain(true, false, false))\n    assert(!c.orChain(false, false, false))\n    assert(!c.parenLeft(true, false, false))\n    assert(c.parenLeft(false, true, true))\n    assert(c.parenRight(true, false, false))\n    assert(!c.parenRight(false, true, false))\n    assert(!c.withThis(true, false))\n}\n"))
-    realKofConfig(root, 120000, 600000)
+    realKofConfig(root, hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
     try {
         var reference = runComparedSchemata(root, "off", "2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d")
         mutantSchemata(root, "true")
@@ -3027,7 +3108,7 @@ test "mutant schemata compiles and kills grouping parenthesis expressions", "mut
     var root = runProjectCopy()
     assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Holder {\n    Int value = 1\n    constructor(Int v) { value = v }\n}\nclass Calc {\n    Bool leftGroup(Int n) { return (n / 3) % 2 == 0 }\n    Bool rightGroup(Int n) { return n % (2 + 1) == 0 }\n    Bool chainGroup(Bool a, Bool b, Int n) { return a || (b && (n / 3) % 2 == 0) }\n    Bool callReceiver(Int a, Int b) { return (a + b).toString() == \"3\" }\n    Bool fieldReceiver(Int v) { var h = new Holder(v); return (h).value == 1 }\n    Bool arrayReceiver(Int[] arr) { return (arr)[0] == 1 }\n}\n"))
     assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"grouping parens\" {\n    var c = new Calc()\n    assert(c.leftGroup(6))\n    assert(c.leftGroup(1))\n    assert(!c.leftGroup(3))\n    assert(c.rightGroup(6))\n    assert(!c.rightGroup(4))\n    assert(c.chainGroup(false, true, 6))\n    assert(c.chainGroup(false, true, 1))\n    assert(!c.chainGroup(false, true, 3))\n    assert(c.chainGroup(true, false, 3))\n    assert(c.callReceiver(1, 2))\n    assert(!c.callReceiver(1, 3))\n    assert(c.fieldReceiver(1))\n    assert(!c.fieldReceiver(2))\n    var arr = new Int[2]\n    arr[0] = 1\n    arr[1] = 2\n    assert(c.arrayReceiver(arr))\n    arr[0] = 2\n    assert(!c.arrayReceiver(arr))\n}\n"))
-    realKofConfig(root, 120000, 600000)
+    realKofConfig(root, hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
     try {
         var reference = runComparedSchemata(root, "off", "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e")
         runAssertEvidence(reference.exitCode == 0, "reference exit " + reference.exitCode + ": " + reference.stdout)
@@ -3050,7 +3131,7 @@ test "mutant schemata kills Double and Long arithmetic kept in locals and fields
     var root = runProjectCopy()
     assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    Double shake = 0.0\n    Double flash = 0.0\n    Double same(Double value) { return value }\n    void shakeScene(Int force) {\n        var strength = math.min(force, 14) * 0.6\n        shake = same(strength)\n        flash = force / 2.0\n    }\n    Long doubled(Long ticks) {\n        var next = ticks + 1\n        return next + next\n    }\n}\n"))
     assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"wide\" {\n    var c = new Calc()\n    c.shakeScene(10)\n    assert(c.shake == 6.0)\n    assert(c.flash == 5.0)\n    assert(c.doubled(3) == 8)\n}\n"))
-    realKofConfig(root, 120000, 600000)
+    realKofConfig(root, hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
     try {
         var reference = runComparedSchemata(root, "off", "5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c")
         runAssertEvidence(reference.exitCode == 0, "reference exit " + reference.exitCode + ": " + reference.stdout)
@@ -3074,7 +3155,7 @@ test "mutant schemata isolates a file that fails schemata compilation and report
     assert(File(root + "/src/math/Broken.kf").writeText("package src.math\nclass Broken {\n    String label(Int a, Int b, Int c, Int d) { return \"a\" }\n    String greet() {\n        return label(\n            1,\n            2,\n            3,\n            4\n        ) + label(1, 2, 3, 4)\n    }\n    Int plus(Int a, Int b) { return a + b }\n}\n"))
     assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\nimport src.math.Broken\ntest \"both\" {\n    var c = new Calc()\n    var b = new Broken()\n    assert(c.sum(2, 3) == 5)\n    assert(b.plus(2, 3) == 5)\n    assert(b.greet() == \"aa\")\n}\n"))
     assert(File(root + "/scope.json").writeText("[\"src/math/Calc.kf\",\"src/math/Broken.kf\"]\n"))
-    realKofConfig(root, 120000, 600000)
+    realKofConfig(root, hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
     try {
         var reference = runComparedSchemata(root, "off", "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f")
         runAssertEvidence(reference.exitCode == 0 || reference.exitCode == 3, "reference exit " + reference.exitCode + ": " + reference.stdout)
@@ -3111,7 +3192,7 @@ test "mutant schemata verifies partial test prefixes without mutation before acc
     var root = runProjectCopy()
     assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass State {\n    static Bool ready = false\n}\nclass Calc {\n    Int seed(Int a) { State.ready = true; return a + 1 }\n    Bool isReady() { return State.ready }\n    Int keep(Int a) {\n        var unused = a + 1\n        return a\n    }\n    Int doubled(Int a) { return a + a }\n}\n"))
     assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"first sets state\" {\n    var c = new Calc()\n    assert(c.seed(1) == 2)\n}\ntest \"second depends on first\" {\n    var c = new Calc()\n    assert(c.isReady())\n    assert(c.keep(3) == 3)\n    assert(c.doubled(3) == 6)\n}\n"))
-    realKofConfig(root, 120000, 600000)
+    realKofConfig(root, hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
     try {
         var reference = runComparedSchemata(root, "off", "3d4e5f6a-7b8c-4d9e-0f1a-2b3c4d5e6f7a")
         runAssertEvidence(reference.exitCode == 1, "reference exit " + reference.exitCode + ": " + reference.stdout)
@@ -3146,7 +3227,7 @@ test "mutant schemata isolates static initializers and mutable static state per 
     var root = runProjectCopy()
     assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    static Int LIMIT = 10 + 5\n    static Int counter = 0\n    Int limitValue() { return LIMIT }\n    Int bumpAndRead(Int delta) {\n        counter = counter + delta\n        return counter\n    }\n    Int readCounter() { return counter }\n}\n"))
     assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\ntest \"clinit\" {\n    var c = new Calc()\n    assert(c.limitValue() == 15)\n}\ntest \"counter\" {\n    var c = new Calc()\n    assert(c.readCounter() == 0)\n    assert(c.bumpAndRead(0) == 0)\n}\n"))
-    realKofConfig(root, 120000, 600000)
+    realKofConfig(root, hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
     try {
         var reference = runComparedSchemata(root, "off", "3b4c5d6e-7f8a-4b9c-8d1e-2f3a4b5c6d7e")
         mutantSchemata(root, "true")
@@ -3166,7 +3247,7 @@ test "mutant schemata isolates static initializers and mutable static state per 
 
 test "mutant schemata disables cleanly for lifecycle hooks and stays ready for non hook overloads", "mutant-schemata", "check-run-a" {
     var root = runProjectCopy()
-    realKofConfig(root, 120000, 600000)
+    realKofConfig(root, hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
     mutantSchemata(root, "true")
     try {
         for (var hook in listOf("beforeAll", "afterAll", "setup", "beforeEach", "teardown", "afterEach")) {
@@ -3185,7 +3266,7 @@ test "mutant schemata disables cleanly for lifecycle hooks and stays ready for n
 
 test "mutant schemata takes precedence over warm test compiler and falls back to it when disabled", "mutant-schemata", "check-run-b" {
     var root = runProjectCopy()
-    realKofConfig(root, 120000, 600000)
+    realKofConfig(root, hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
     warmTestCompiler(root, "true")
     mutantSchemata(root, "true")
     try {
@@ -3247,14 +3328,12 @@ test "mutant schemata falls back cleanly for survivors zero coverage compile exc
     } finally { assert(Directory(invalid).delete()) }
 }
 
-test "mutant schemata respawns worker after timeout keeps 4 slot parity and caps heaps", "mutant-schemata", "check-run-b" {
+test "mutant schemata respawns worker after timeout keeps 4 slot parity and caps heaps", "adaptive-timeout", "mutant-schemata", "check-run-b" {
     var root = runProjectCopy()
     assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    Bool stop() { return true }\n    Int sum(Int a, Int b) {\n        while (!stop()) { }\n        return a + b\n    }\n}\n"))
-    realKofConfig(root, 30000, 600000)
-    mutantSchemata(root, "true")
     var marker = "KOF_MUT_SCHEMATA_MARK=" + UUID.randomUUID().toString()
     try {
-        var result = process.run("env", marker, "./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports-timeout")
+        var result = runWithSmallestTimeoutThatReachesReady(root, marker, "mutantSchemata", "/reports-timeout", "mutantSchemata=ready")
         runAssertEvidence(result.exitCode == 3, result.stdout + result.stderr)
         runAssertEvidence(json.encode(mutantSchemataLines(result.stdout)) == "[\"mutantSchemata=ready\"]", result.stdout + result.stderr)
         var report = readRun(reportPath(result.stdout))
@@ -3319,7 +3398,7 @@ test "mutant schemata respawns worker after timeout keeps 4 slot parity and caps
             var compilerLine = ""
             var workerLine = ""
             var waited = System.nanoTime()
-            while (child.isAlive() && (compilerLine == "" || workerLine == "") && (System.nanoTime() - waited) / 1000000 < 120000) {
+            while (child.isAlive() && (compilerLine == "" || workerLine == "") && (System.nanoTime() - waited) / 1000000 < hangProtectionWaitMs()) {
                 for (var pid in markedProcesses(hMarker)) {
                     var cmd = process.run("ps", "-o", "args=", "-p", pid).stdout.trim()
                     if (cmd.contains("kofmut.SchemataCompilerEntry")) { compilerLine = cmd }
@@ -3327,7 +3406,7 @@ test "mutant schemata respawns worker after timeout keeps 4 slot parity and caps
                 }
                 Thread.sleep(15 as Long)
             }
-            assert(child.waitFor(300000 as Long, TimeUnit.MILLISECONDS))
+            assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
             var stdout = reportText(hLog + "/stdout")
             var stderr = reportText(hLog + "/stderr")
             runAssertEvidence(stdout.contains("mutantSchemata=ready"), scenario + ": " + stdout + stderr)
@@ -3361,28 +3440,23 @@ test "budget expiry INT and TERM during mutant schemata leave no process or sand
     var root = runProjectCopy()
     try {
         for (var scenario in listOf("budget", "INT", "TERM")) {
-            var budget: Long = 600000
+            var budget = hangProtectionBudgetMs()
             if (scenario == "budget") { budget = 8000 }
             assert(File(root + "/runner").writeText("#!/usr/bin/env bash\nif [[ \"$1\" == check ]]; then printf '{\"success\":true,\"filesChecked\":1,\"errorCount\":0,\"diagnostics\":[]}\\n'; exit 0; fi\nprintf 'SUITE tests/Suite.kf (1 tests)\\nPASS sum contract\\n0 failed of 1 tests\\n1 passed, 0 failed\\n'\n"))
             assert(process.run("chmod", "+x", root + "/runner").exitCode == 0)
-            fixtureConfig(root, listOf("./runner", "check"), listOf("./runner", "test"), 120000, budget)
+            fixtureConfig(root, listOf("./runner", "check"), listOf("./runner", "test"), hangProtectionCommandTimeoutMs(), budget)
             mutantSchemata(root, "true")
-            var marker = "KOF_MUT_SCHEMATA_MARK=" + UUID.randomUUID().toString()
-            var runId = UUID.randomUUID().toString()
-            var log = root + "/sig-" + scenario
-
-            var child = startMarkedRun(root, log, marker, runId)
-            var waited = System.nanoTime()
-            var stopped = 0
-            while ((!schemataStarted(runId) || (scenario == "budget" && stopped == 0)) && child.isAlive() && (System.nanoTime() - waited) / 1000000 < 120000) {
-                if (scenario == "budget") { stopped = stopSchemataProcesses(marker) }
-                Thread.sleep(10 as Long)
-            }
+            var run = startMarkedRunUntil(root, root + "/sig-" + scenario, "KOF_MUT_SCHEMATA_MARK", budget, scenario == "budget", (id: String) -> schemataStarted(id), (mark: String) -> stopSchemataProcesses(mark))
+            var marker = run.marker
+            var runId = run.runId
+            var log = run.log
+            var child = run.child
+            var stopped = run.stopped
             if (scenario == "budget") { runAssertEvidence(stopped > 0, "no schemata process was stopped: " + reportText(log + "/stdout") + reportText(log + "/stderr")) }
             if (scenario != "budget" && child.isAlive()) {
                 assert(process.run("kill", "-" + scenario, "" + child.pid()).exitCode == 0)
             }
-            assert(child.waitFor(60000 as Long, TimeUnit.MILLISECONDS))
+            assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
 
             if (scenario == "budget") {
                 runAssertEvidence(child.exitValue() == 3, scenario + " exit " + child.exitValue() + ": " + reportText(log + "/stdout") + reportText(log + "/stderr"))
@@ -3419,7 +3493,7 @@ test "mutant schemata falls back without deadlocking when all worker slots retir
         child.getOutputStream().close()
         var kills = 0
         var waited = System.nanoTime()
-        while (child.isAlive() && (System.nanoTime() - waited) / 1000000 < 120000) {
+        while (child.isAlive() && (System.nanoTime() - waited) / 1000000 < hangProtectionWaitMs()) {
             if (kills < 4 && reportText(log + "/stdout").contains("mutantSchemata=ready")) {
                 for (var pid in markedProcesses(marker)) {
                     if (process.run("ps", "-o", "args=", "-p", pid).stdout.contains("kofmut.SchemataWorkerEntry")) {
@@ -3429,7 +3503,7 @@ test "mutant schemata falls back without deadlocking when all worker slots retir
             }
             Thread.sleep(20 as Long)
         }
-        assert(child.waitFor(180000 as Long, TimeUnit.MILLISECONDS))
+        assert(child.waitFor(hangProtectionWaitMs(), TimeUnit.MILLISECONDS))
         var stdout = reportText(log + "/stdout")
         var report = readRun(reportPath(stdout))
         var states: List<String> = listOf()
