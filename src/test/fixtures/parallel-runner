@@ -54,7 +54,8 @@ if [[ "$blocked" == true ]]; then
     descendant=$!
     while [[ ! -s "$event/child" ]]; do sleep 0.005; done
     kill -0 "$descendant"
-    printf '%s\n' "$event" > "$log/ready-$candidate-$phase"
+    printf '%s\n' "$event" > "$event/ready"
+    mv -- "$event/ready" "$log/ready-$candidate-$phase"
     while [[ ! -e "$log/release" && ! -e "$log/release-$candidate-$phase" ]]; do sleep 0.01; done
     kill -KILL "$descendant"
     wait "$descendant" 2>/dev/null || true

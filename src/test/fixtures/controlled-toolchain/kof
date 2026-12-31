@@ -1,5 +1,48 @@
 #!/usr/bin/env bash
 set -euo pipefail
+run_selected_kof_forwarding_signals() {
+    "$KOF_MUT_TEST_KOF" "$@" 9>&- &
+    local compiler=$!
+    trap 'kill -TERM "$compiler" 2>/dev/null || true' INT TERM
+    local status=0
+    wait "$compiler" || status=$?
+    while kill -0 "$compiler" 2>/dev/null; do wait "$compiler" || status=$?; done
+    trap - INT TERM
+    return "$status"
+}
+compilation_identity() {
+    local classpath="" argument previous=""
+    for argument in "$@"; do
+        if [[ "$previous" == --classpath ]]; then classpath=$argument; fi
+        if [[ "$previous" != --output && "$previous" != --classpath ]]; then printf '%s\0' "$argument"; fi
+        previous=$argument
+    done
+    b2sum < "$KOF_MUT_TEST_KOF"
+    b2sum < "$classpath"
+    find kof.toml sources -type f -print0 | LC_ALL=C sort -z | xargs -0 b2sum --
+}
+# Classes depend only on the compiler and the sources, so one check run compiles each content once and later builds copy the result.
+build_or_copy_identical_compilation() {
+    if [[ -z "${KOF_MUT_TEST_COMPILED:-}" || ! -d sources ]]; then run_selected_kof_forwarding_signals "$@"; return; fi
+    local output="" argument previous="" identity stored
+    for argument in "$@"; do if [[ "$previous" == --output ]]; then output=$argument; fi; previous=$argument; done
+    identity="$(compilation_identity "$@" | sha256sum)"
+    stored="$KOF_MUT_TEST_COMPILED/${identity:0:64}"
+    mkdir -p -- "$KOF_MUT_TEST_COMPILED" "$output"
+    exec 9> "$stored.lock"
+    flock 9
+    if [[ -d "$stored" ]]; then
+        cp -a -- "$stored/." "$output/"
+        printf 'copied\n' >> "$KOF_MUT_TEST_COMPILED/builds"
+    else
+        run_selected_kof_forwarding_signals "$@" || return
+        rm -rf -- "$stored.partial"
+        cp -a -- "$output" "$stored.partial"
+        mv -T -- "$stored.partial" "$stored"
+        printf 'compiled\n' >> "$KOF_MUT_TEST_COMPILED/builds"
+    fi
+    exec 9>&-
+}
 if [[ "$1" == run && "${KOF_MUT_TEST_RUN:-}" == block ]]; then
     printf '%s\n' "$$" > "$KOF_MUT_TEST_READY.pid"
     : > "$KOF_MUT_TEST_READY"
@@ -25,26 +68,30 @@ if [[ "$1" == build ]]; then
     if [[ -n "${KOF_MUT_TEST_BUILD_DELAY:-}" ]]; then /bin/sleep "$KOF_MUT_TEST_BUILD_DELAY"; fi
     printf 'build\n' >> "$KOF_MUT_TEST_LOG"
     if [[ "${KOF_MUT_TEST_BUILD:-}" == block-before-output || "${KOF_MUT_TEST_BUILD:-}" == block-after-output ]]; then
-        if [[ "$KOF_MUT_TEST_BUILD" == block-after-output ]]; then "$KOF_MUT_TEST_KOF" "$@"; fi
+        if [[ "$KOF_MUT_TEST_BUILD" == block-after-output ]]; then build_or_copy_identical_compilation "$@"; fi
         printf '%s\n' "$$" > "$KOF_MUT_TEST_READY.pid"
-        printf '%s\n' "$PWD" > "$KOF_MUT_TEST_READY"
+        printf '%s\n' "$PWD" > "$KOF_MUT_TEST_READY.partial"
+        mv -- "$KOF_MUT_TEST_READY.partial" "$KOF_MUT_TEST_READY"
         while [[ ! -e "$KOF_MUT_TEST_READY.continue" ]]; do /bin/sleep 0.02; done
         if [[ "${KOF_MUT_TEST_FINISH:-}" == fail ]]; then echo 'controlled preparation failure' >&2; exit 7; fi
         if [[ "$KOF_MUT_TEST_BUILD" == block-after-output ]]; then exit 0; fi
     fi
     if [[ "${KOF_MUT_TEST_BUILD:-}" == fail-after-output ]]; then
-        "$KOF_MUT_TEST_KOF" "$@"
+        build_or_copy_identical_compilation "$@"
         [[ -f "$PWD/classes/Default/Main.class" ]]
         echo 'controlled compilation failure after output' >&2
         exit 7
     fi
     if [[ "${KOF_MUT_TEST_BUILD:-}" == interrupt-after-output ]]; then
-        "$KOF_MUT_TEST_KOF" "$@"
+        build_or_copy_identical_compilation "$@"
         [[ -f "$PWD/classes/Default/Main.class" ]]
         printf '%s\n' "$$" > "$KOF_MUT_TEST_READY.pid"
-        printf '%s\n' "$PWD" > "$KOF_MUT_TEST_READY"
+        printf '%s\n' "$PWD" > "$KOF_MUT_TEST_READY.partial"
+        mv -- "$KOF_MUT_TEST_READY.partial" "$KOF_MUT_TEST_READY"
         /bin/sleep 60
         exit 7
     fi
+    build_or_copy_identical_compilation "$@"
+    exit
 fi
 exec "$KOF_MUT_TEST_KOF" "$@"
