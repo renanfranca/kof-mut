@@ -10,7 +10,8 @@ main() {
     var children = File("/proc/self/task/" + pid + "/children").readText()
     assert(children != null)
     if (children != null) {
-        assert(File(args[0]).writeText(json.encode(LiveLaunch(processDirectory, System.getProperty("sun.java.command"), Directory(System.getenv("TMPDIR")).list().size(), children.trim()))))
+        assert(File(args[0] + ".partial").writeText(json.encode(LiveLaunch(processDirectory, System.getProperty("sun.java.command"), Directory(System.getenv("TMPDIR")).list().size(), children.trim()))))
+        assert(new java.io.File(args[0] + ".partial").renameTo(new java.io.File(args[0])))
     }
     while (true) { Thread.sleep(100) }
 }

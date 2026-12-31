@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "${3:-}" == kofmut.launch.RuntimeEntry && -n "${KOF_MUT_INSTALL_CONTEXT:-}" ]]; then
-    printf '%s\n' "$7" > "$KOF_MUT_TEST_READY"
+    printf '%s\n' "$7" > "$KOF_MUT_TEST_READY.partial"
+    /bin/mv -- "$KOF_MUT_TEST_READY.partial" "$KOF_MUT_TEST_READY"
     case "$KOF_MUT_INSTALL_CONTEXT" in
         missing) /bin/rm -f -- "$7/package" ;;
         truncated) printf 'kofmut-package-v1\0VERSION\0' > "$7/package" ;;
