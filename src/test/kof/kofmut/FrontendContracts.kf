@@ -1,5 +1,6 @@
 package kofmut
 
+import kofmut.EvaluationContracts
 import kofmut.launch.CompatibilityContracts
 import java.lang.Process
 import java.lang.ProcessBuilder
@@ -526,5 +527,6 @@ main() {
     unsupportedForms()
     enumDeclarations()
     missingSource()
+    EvaluationContracts.run()
     CompatibilityContracts.run()
 }

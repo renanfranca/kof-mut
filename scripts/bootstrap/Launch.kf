@@ -68,9 +68,10 @@ void compileSources(String root, String kof, String jar, List<SourceSnapshot> so
     for (var source in sources) {
         var relative = "kofmut/Main.kf"
         var prefix = root + "/src/main/kof/"
-        var launchContracts = root + "/src/test/kof/kofmut/launch/"
+        var contracts = root + "/src/test/kof/"
+        var contractsMain = contracts + "kofmut/FrontendContracts.kf"
         if (source.path.startsWith(prefix)) { relative = source.path.substring(prefix.length()) }
-        else if (source.path.startsWith(launchContracts)) { relative = "kofmut/launch/" + source.path.substring(launchContracts.length()) }
+        else if (source.path != contractsMain && source.path.startsWith(contracts)) { relative = source.path.substring(contracts.length()) }
         var target = new java.io.File(temporary + "/sources/" + relative)
         if (!target.getParentFile().mkdirs() && !target.getParentFile().isDirectory()) { throw "cannot create source directory" }
         var output = new FileOutputStream(target)

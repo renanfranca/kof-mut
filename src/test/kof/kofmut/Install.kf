@@ -176,7 +176,7 @@ List<String> startupEmpty(InstallJourney journey) {
     return command
 }
 
-test "a prepared installed round uses one work JVM after checkout removal", "startup-optimization", "check-install-b" {
+test "a prepared installed round uses one work JVM after checkout removal", "startup-optimization", "check-install-c" {
     var journey = installJavaJourney()
     var info = json.decode<InstallKofInfo>(process.run("kof", "info", "--json").stdout)
     var java = new java.io.File(journey.kof).getParentFile().getParent() + "/jdk/bin/java"
@@ -267,7 +267,7 @@ List<String> preparedEntryBlockedBy(String barrier, Long limit, List<String> com
     return controlled
 }
 
-test "a prepared invocation stops at its preparation deadline", "startup-optimization", "startup-deadline", "check-install-c" {
+test "a prepared invocation stops at its preparation deadline", "startup-optimization", "startup-deadline", "check-install-a" {
     var journey = startupJourney(false)
     var command = startupEmpty(journey)
     var warm = shell.runWith(command, journey.base, mapOf())
@@ -304,7 +304,7 @@ test "a prepared invocation stops at its preparation deadline", "startup-optimiz
     removeJourney(journey)
 }
 
-test "confirmed evaluation with budget zero can exceed the preparation deadline", "startup-optimization", "startup-unbounded", "check-install-b" {
+test "confirmed evaluation with budget zero can exceed the preparation deadline", "startup-optimization", "startup-unbounded", "check-install-a" {
     var journey = startupJourney(false)
     var empty = startupEmpty(journey)
     var prepared = shell.runWith(empty, journey.base, mapOf())
@@ -339,7 +339,7 @@ test "confirmed evaluation with budget zero can exceed the preparation deadline"
 
 record StartupDuration(Long durationMs)
 
-test "installed commands and evaluation survive removal of the checkout", "install", "check-install-c" {
+test "installed commands and evaluation survive removal of the checkout", "install", "check-install-b" {
     var journey = installJourney()
     var copied = process.run("/bin/cp", "-a", "fixtures/detected", journey.base + "/evaluated project")
     installAssertEvidence(copied.exitCode == 0, "copy evaluated fixture: " + copied.stderr)
@@ -397,7 +397,7 @@ test "uninstall removes owned files after checkout removal and preserves user fi
     removeJourney(journey)
 }
 
-test "failed preparation preserves A and activation of B preserves an active A evaluation", "update", "check-install-c" {
+test "failed preparation preserves A and activation of B preserves an active A evaluation", "update", "check-install-b" {
     var journey = installJourney()
     var command = installEnvironment(journey)
     command.add(journey.checkout + "/install.sh"); command.add("--prefix"); command.add(journey.prefix)
@@ -464,7 +464,7 @@ test "failed preparation preserves A and activation of B preserves an active A e
     removeJourney(journey)
 }
 
-test "INT and TERM stop installer children before and after emission and permit recovery", "update", "check-install-a" {
+test "INT and TERM stop installer children before and after emission and permit recovery", "update", "check-install-b" {
     var journey = installJourney()
     var command = installEnvironment(journey)
     command.add(journey.checkout + "/install.sh"); command.add("--prefix"); command.add(journey.prefix)
@@ -604,7 +604,7 @@ test "early INT and TERM cancel both unregistered children and children awaiting
     removeJourney(journey)
 }
 
-test "checkout changes after compilation refuse mixed VERSION and code then stable B installs", "m5-fixes", "update", "package", "check-install-b" {
+test "checkout changes after compilation refuse mixed VERSION and code then stable B installs", "m5-fixes", "update", "package", "check-install-c" {
     var journey = installJourney()
     var command = installEnvironment(journey)
     command.add(journey.checkout + "/install.sh"); command.add("--prefix"); command.add(journey.prefix)
@@ -763,7 +763,7 @@ test "final package validation detects content and file set changes while stable
     removeJourney(journey)
 }
 
-test "checkout changes before bootstrap capture refuse incomplete or stale compilation inputs", "m5-fixes", "update", "package", "package-capture", "check-install-a" {
+test "checkout changes before bootstrap capture refuse incomplete or stale compilation inputs", "m5-fixes", "update", "package", "package-capture", "check-install-d" {
     var journey = installJourney()
     var extra = journey.checkout + "/src/main/kof/kofmut/CaptureExtra.kf"
     assert(File(extra).writeText("package kofmut\n\nInt captureExtra() { return 1 }\n"))
@@ -805,7 +805,7 @@ test "checkout changes before bootstrap capture refuse incomplete or stale compi
     removeJourney(journey)
 }
 
-test "missing incompatible or contradictory installation context cannot authorize publication", "m5-fixes", "install", "package", "package-context", "check-install-c" {
+test "missing incompatible or contradictory installation context cannot authorize publication", "m5-fixes", "install", "package", "package-context", "check-install-d" {
     var journey = installJavaJourney()
     var command = installEnvironment(journey)
     command.add(journey.checkout + "/install.sh"); command.add("--prefix"); command.add(journey.prefix)
@@ -833,7 +833,7 @@ test "missing incompatible or contradictory installation context cannot authoriz
     removeJourney(journey)
 }
 
-test "damaged entry fails explicitly and reinstall repairs without replacing the old image", "update", "compatibility", "compatibility-integrity", "startup-optimization", "check-install-c" {
+test "damaged entry fails explicitly and reinstall repairs without replacing the old image", "update", "compatibility", "compatibility-integrity", "startup-optimization", "check-install-a" {
     var journey = installJourney()
     var command = installEnvironment(journey)
     command.add(journey.checkout + "/install.sh"); command.add("--prefix"); command.add(journey.prefix)
@@ -866,7 +866,7 @@ test "damaged entry fails explicitly and reinstall repairs without replacing the
     removeJourney(journey)
 }
 
-test "invalid management inputs and ownership never authorize replacement or removal", "install", "check-install-c" {
+test "invalid management inputs and ownership never authorize replacement or removal", "install", "check-install-d" {
     var journey = installJourney()
     assert(Directory(journey.prefix + "/bin").createDirectories())
     assert(File(journey.prefix + "/bin/kof-mut").writeText("foreign command"))
@@ -910,7 +910,7 @@ test "invalid management inputs and ownership never authorize replacement or rem
     removeJourney(journey)
 }
 
-test "identical inputs reuse the image and concurrent updates publish complete matching versions", "update", "check-install-a" {
+test "identical inputs reuse the image and concurrent updates publish complete matching versions", "update", "check-install-d" {
     var journey = installJourney()
     var command = installEnvironment(journey)
     command.add(journey.checkout + "/install.sh"); command.add("--prefix"); command.add(journey.prefix)
@@ -981,7 +981,7 @@ test "identical inputs reuse the image and concurrent updates publish complete m
     removeJourney(journey)
 }
 
-test "default prefix requires absolute nonempty HOME while explicit prefixes and help do not", "m5-fixes", "install", "home", "check-install-b" {
+test "default prefix requires absolute nonempty HOME while explicit prefixes and help do not", "m5-fixes", "install", "home", "check-install-a" {
     var journey = installJourney()
     var environment = installEnvironment(journey)
     for (var mode in listOf("absent", "empty", "relative")) {
@@ -1019,7 +1019,7 @@ test "default prefix requires absolute nonempty HOME while explicit prefixes and
     removeJourney(journey)
 }
 
-test "default prefix uses the selected HOME and all installed help forms describe management", "install", "check-install-c" {
+test "default prefix uses the selected HOME and all installed help forms describe management", "install", "check-install-d" {
     var journey = installJourney()
     var home = journey.base + "/disposable home"
     assert(Directory(home).createDirectories())
@@ -1047,7 +1047,7 @@ test "default prefix uses the selected HOME and all installed help forms describ
     removeJourney(journey)
 }
 
-test "installed entry preserves exact argv cwd environment and exit without checkout", "install", "launch-arguments", "check-install-b" {
+test "installed entry preserves exact argv cwd environment and exit without checkout", "install", "launch-arguments", "check-install-d" {
     var journey = installJourney()
     var source = installText("src/test/fixtures/LaunchObservation.kf")
     source = source.replace("main() {", "main() {\n    if (args.length == 1 && (args[0] == \"--version\" || args[0] == \"--help\")) { println(\"KofMut fixture\"); return }")
@@ -1080,7 +1080,7 @@ test "installed entry preserves exact argv cwd environment and exit without chec
     removeJourney(journey)
 }
 
-test "an unusable selected Kof stops before project commands and valid PATH recovers", "install", "compatibility", "check-install-b" {
+test "an unusable selected Kof stops before project commands and valid PATH recovers", "install", "compatibility", "check-install-d" {
     var journey = installJourney()
     var command = installEnvironment(journey)
     command.add(journey.checkout + "/install.sh"); command.add("--prefix"); command.add(journey.prefix)
@@ -1118,7 +1118,7 @@ test "an unusable selected Kof stops before project commands and valid PATH reco
     removeJourney(journey)
 }
 
-test "a read only application writes logs to state and refuses log destinations inside inputs", "install", "check-install-b" {
+test "a read only application writes logs to state and refuses log destinations inside inputs", "install", "check-install-c" {
     var journey = installJourney()
     var command = installEnvironment(journey)
     command.add(journey.checkout + "/install.sh"); command.add("--prefix"); command.add(journey.prefix)
@@ -1157,7 +1157,7 @@ test "a read only application writes logs to state and refuses log destinations 
     removeJourney(journey)
 }
 
-test "reinstallation preserves an unowned release directory instead of claiming or blocking it", "uninstall", "check-install-a" {
+test "reinstallation preserves an unowned release directory instead of claiming or blocking it", "uninstall", "check-install-c" {
     var journey = installJourney()
     var command = installEnvironment(journey)
     command.add(journey.checkout + "/install.sh"); command.add("--prefix"); command.add(journey.prefix)
@@ -1497,7 +1497,7 @@ test "cold installed state never follows a compatibility link into an external p
 }
 
 
-test "warm installed state refuses nested links without damage and recovers by unlinking only", "state-preservation", "startup-optimization", "check-install-a" {
+test "warm installed state refuses nested links without damage and recovers by unlinking only", "state-preservation", "startup-optimization", "check-install-d" {
     var journey = installJourney()
     var installed = process.run(journey.checkout + "/install.sh", "--prefix", journey.prefix)
     installAssertEvidence(installed.exitCode == 0, installed.stdout + installed.stderr)

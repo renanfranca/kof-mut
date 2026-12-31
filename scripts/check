@@ -14,7 +14,8 @@ cd -- "$KOF_MUT_ROOT"
 IFS= read -r KOF_MUT_CHECK_ID < /proc/sys/kernel/random/uuid
 KOF_MUT_CHECK_OBSERVATIONS="$KOF_MUT_ROOT/.agent/tmp/check-$KOF_MUT_CHECK_ID"
 mkdir -p -- "$KOF_MUT_CHECK_OBSERVATIONS"
-trap 'echo "check observations: $KOF_MUT_CHECK_OBSERVATIONS"' EXIT
+export KOF_MUT_TEST_COMPILED="$KOF_MUT_CHECK_OBSERVATIONS/compiled"
+trap 'rm -rf -- "$KOF_MUT_TEST_COMPILED"; echo "check observations: $KOF_MUT_CHECK_OBSERVATIONS"' EXIT
 declare -A KOF_MUT_RUNNING_QUEUES=()
 KOF_MUT_SIGNAL_STATUS=""
 signal_running_queues_or_exit() {
@@ -49,8 +50,8 @@ print_each_queue_as_it_finishes() {
 }
 KOF_MUT_TEST_QUEUES=(
     "cli-a Cli.kf" "cli-b Cli.kf"
-    "run-a Run.kf" "run-b Run.kf"
-    "install-a Install.kf" "install-b Install.kf" "install-c Install.kf"
+    "run-a Run.kf" "run-b Run.kf" "run-c Run.kf" "run-d Run.kf"
+    "install-a Install.kf" "install-b Install.kf" "install-c Install.kf" "install-d Install.kf"
 )
 selected_and_total_tests() {
     sed -n "s/^kof test: tag 'check-$1' (\([0-9]*\) of \([0-9]*\))\$/\1 \2/p" -- "$KOF_MUT_CHECK_OBSERVATIONS/$1.out"

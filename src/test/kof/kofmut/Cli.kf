@@ -58,7 +58,7 @@ test "warm public commands run with compilation disabled", "check-cli-a" {
     }
 }
 
-test "source launcher prints the version from VERSION", "check-cli-a" {
+test "source launcher prints the version from VERSION", "check-cli-b" {
     var expected = File("VERSION").readText()
 
     var result = process.run("./bin/kof-mut", "--version")
@@ -86,7 +86,7 @@ test "an incomplete selected Kof is rejected before using a cached bootstrap", "
     assert(!result.stdout.contains("KofMut " + releaseVersion()))
 }
 
-test "source launcher works with no Python executable on PATH", "check-cli-a" {
+test "source launcher works with no Python executable on PATH", "check-cli-b" {
     var root = Path(".").toAbsolute().path()
     Directory(root + "/.agent/tmp").createDirectories()
     var temporary = Files.createTempDirectory(new java.io.File(root + "/.agent/tmp").toPath(), "no-python-").toString()
@@ -143,7 +143,7 @@ test "launcher preserves argv cwd environment and application exit status", "lau
     }
 }
 
-test "failure to prepare the launch handoff returns an explicit error", "check-cli-b" {
+test "failure to prepare the launch handoff returns an explicit error", "check-cli-a" {
     var missing = Path(".agent/tmp/missing-handoff-" + System.nanoTime()).toAbsolute().path()
 
     var result = process.run("/usr/bin/env", "TMPDIR=" + missing, "./bin/kof-mut", "--version")
@@ -185,7 +185,7 @@ test "cache is reused and invalidated by VERSION and source contents", "check-cl
     }
 }
 
-test "invalid toolchain JSON cannot launch an existing cached application", "check-cli-b" {
+test "invalid toolchain JSON cannot launch an existing cached application", "check-cli-a" {
     var project = disposableProject()
     var path = controlledPath(project)
     var kof = process.run("/usr/bin/which", "kof").stdout.trim()
@@ -259,7 +259,7 @@ test "compiler failure after emitting classes is rejected and retried", "check-c
     }
 }
 
-test "concurrent cold informational launches compile the minimal bootstrap exactly once", "check-cli-b" {
+test "concurrent cold informational launches compile the minimal bootstrap exactly once", "check-cli-a" {
     var project = disposableProject()
     var path = controlledPath(project)
     var kof = process.run("/usr/bin/which", "kof").stdout.trim()
@@ -286,7 +286,7 @@ test "concurrent cold informational launches compile the minimal bootstrap exact
     }
 }
 
-test "interrupted compilation cannot publish classes and a fresh launch succeeds", "check-cli-b" {
+test "interrupted compilation cannot publish classes and a fresh launch succeeds", "check-cli-a" {
     var project = disposableProject()
     var path = controlledPath(project)
     var kof = process.run("/usr/bin/which", "kof").stdout.trim()
@@ -442,7 +442,7 @@ String disposableDistribution(String project, String name) {
 
 record TestInstallation(String install)
 
-test "a prepared evaluation uses one work JVM and keeps its own report", "startup-optimization", "check-cli-b" {
+test "a prepared evaluation uses one work JVM and keeps its own report", "startup-optimization", "check-cli-a" {
     var project = disposableProject()
     var original = json.decode<TestInstallation>(process.run("kof", "info", "--json").stdout)
     var distribution = disposableDistribution(project, "observed Kof")
@@ -570,7 +570,7 @@ test "installation and entire jar contents select a new image with timestamps pr
 
 record LiveLaunch(String processDirectory, String command, Int contexts, String children)
 
-test "warm argument fixture preserves the public invocation without a compiler", "launch-arguments", "check-cli-a" {
+test "warm argument fixture preserves the public invocation without a compiler", "launch-arguments", "check-cli-b" {
     var project = disposableProject()
     var path = controlledPath(project)
     var kof = process.run("/usr/bin/which", "kof").stdout.trim()
@@ -608,7 +608,7 @@ test "warm argument fixture preserves the public invocation without a compiler",
     }
 }
 
-test "application consumes its handoff and forwards TERM through the public invocation", "check-cli-a" {
+test "application consumes its handoff and forwards TERM through the public invocation", "check-cli-b" {
     var project = disposableProject()
     var path = controlledPath(project)
     var kof = process.run("/usr/bin/which", "kof").stdout.trim()
@@ -788,7 +788,7 @@ test "truncated location delivery triggers preparation instead of direct executi
     }
 }
 
-test "jar hash failure returns two and cannot execute the warm image", "check-cli-a" {
+test "jar hash failure returns two and cannot execute the warm image", "check-cli-b" {
     var project = disposableProject()
     var path = controlledPath(project)
     var kof = process.run("/usr/bin/which", "kof").stdout.trim()
@@ -824,7 +824,7 @@ List<String> compatibilityInvocation(String project, String path, String kof, St
     return listOf("/usr/bin/env", "PATH=" + path, "KOF_MUT_TEST_KOF=" + kof, "KOF_MUT_TEST_LOG=" + log, project + "/bin/kof-mut", "run", "--project", evaluated, "--files", project + "/empty-scope.json", "--report-dir", project + "/reports")
 }
 
-test "a new Kof prepares and checks compatibility once before evaluation", "compatibility", "startup-optimization", "check-cli-b" {
+test "a new Kof prepares and checks compatibility once before evaluation", "compatibility", "startup-optimization", "check-cli-a" {
     var project = disposableProject()
     var path = controlledPath(project)
     var kof = process.run("/usr/bin/which", "kof").stdout.trim()
@@ -855,7 +855,7 @@ test "a new Kof prepares and checks compatibility once before evaluation", "comp
     } finally { cliCleanup(project, completed) }
 }
 
-test "compilation alone cannot approve a frontend behavior change and retry repairs it", "compatibility", "startup-optimization", "check-cli-a" {
+test "compilation alone cannot approve a frontend behavior change and retry repairs it", "compatibility", "startup-optimization", "check-cli-b" {
     var project = disposableProject()
     var path = controlledPath(project)
     var kof = process.run("/usr/bin/which", "kof").stdout.trim()
@@ -888,7 +888,7 @@ test "compilation alone cannot approve a frontend behavior change and retry repa
     } finally { cliCleanup(project, completed) }
 }
 
-test "concurrent first evaluations share one complete preparation", "compatibility", "startup-optimization", "check-cli-b" {
+test "concurrent first evaluations share one complete preparation", "compatibility", "startup-optimization", "check-cli-a" {
     var project = disposableProject()
     var path = controlledPath(project)
     var kof = process.run("/usr/bin/which", "kof").stdout.trim()
@@ -1061,7 +1061,7 @@ test "contents changing during preparation cannot publish approval even with pre
     } finally { if (child.isAlive()) { child.destroyForcibly() }; cliCleanup(project, completed) }
 }
 
-test "all informational commands avoid engine compilation even with invalid engine syntax", "compatibility", "startup-optimization", "check-cli-a" {
+test "all informational commands avoid engine compilation even with invalid engine syntax", "compatibility", "startup-optimization", "check-cli-b" {
     var project = disposableProject()
     var path = controlledPath(project)
     var kof = process.run("/usr/bin/which", "kof").stdout.trim()
@@ -1090,7 +1090,7 @@ test "all informational commands avoid engine compilation even with invalid engi
     } finally { cliCleanup(project, completed) }
 }
 
-test "JDK contents invalidate approval with the same declared version and timestamps", "compatibility", "startup-optimization", "check-cli-b" {
+test "JDK contents invalidate approval with the same declared version and timestamps", "compatibility", "startup-optimization", "check-cli-a" {
     var project = disposableProject()
     var path = controlledPath(project)
     var installed = json.decode<TestInstallation>(process.run("kof", "info", "--json").stdout)
@@ -1208,7 +1208,7 @@ String cliTrialTimings(String project) {
     return text
 }
 
-test "slow compilation and mutation trials retain real behavioral approval", "compatibility", "compatibility-limits", "check-cli-a" {
+test "slow compilation and mutation trials retain real behavioral approval", "compatibility", "compatibility-limits", "check-cli-b" {
     var project = disposableProject()
     var path = controlledPath(project)
     var kof = process.run("/usr/bin/which", "kof").stdout.trim()
@@ -1292,7 +1292,7 @@ test "check observer preserves the command status and records its process tree",
     }
 }
 
-test "check observer forwards TERM and keeps its samples", "check-observer", "check-cli-b" {
+test "check observer forwards TERM and keeps its samples", "check-observer", "check-cli-a" {
     var project = disposableProject()
     var observations = project + "/observations"
 
