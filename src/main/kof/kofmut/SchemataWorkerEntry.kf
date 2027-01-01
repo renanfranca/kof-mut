@@ -64,10 +64,6 @@ List<Method> discoverTestMethods(Class mainClass) {
     return ordered
 }
 
-Object? reflectedCause(InvocationTargetException error) {
-    return Class.forName("java.lang.Throwable").getMethod("getCause", new Class[0]).invoke(error, new Object[0])
-}
-
 URLClassLoader openRuntimeParent() {
     var urls: List<URL> = listOf()
     for (var entry in System.getProperty("java.class.path").split(":")) {
@@ -78,7 +74,7 @@ URLClassLoader openRuntimeParent() {
     }
     var urlArray = new URL[urls.size]
     for (var i = 0; i < urls.size; i++) { urlArray[i] = urls.get(i) }
-    var platformLoader = Class.forName("java.lang.ClassLoader").getMethod("getPlatformClassLoader", new Class[0]).invoke(null, new Object[0]) as ClassLoader
+    var platformLoader = ClassLoader.getPlatformClassLoader()
     return new URLClassLoader(urlArray, platformLoader)
 }
 
@@ -129,7 +125,7 @@ void runSchemataPass0(String outDir, String mainClassName, String covFile, Int m
             } catch (InvocationTargetException error) {
                 failed++
                 if (firstError == "") {
-                    var cause = reflectedCause(error)
+                    var cause = error.getCause()
                     var message = "failure"
                     if (cause != null) { message = "" + cause }
                     firstError = tests.get(ti).getName() + ":" + sanitizeProtocolText(message)
@@ -199,7 +195,7 @@ void runSchemataMutant(String outDir, String mainClassName, Int siteId, String t
                     tests.get(ti).invoke(null, new Object[0])
                 } catch (InvocationTargetException error) {
                     var durationUs = (System.nanoTime() - started) / 1000
-                    var cause = reflectedCause(error)
+                    var cause = error.getCause()
                     var causeName = "failure"
                     if (cause != null) { causeName = cause.getClass().getName() }
                     protocolOut.println("@@KM@@ KILLED " + siteId + " " + ran + " " + ti + " " + durationUs + " " + sanitizeProtocolText(causeName))

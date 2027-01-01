@@ -101,7 +101,7 @@ Measured on 2027-01-01 (KofMut `0.5.4`, which compiles schemata without the gene
 | 0.8.1 | 727 (all Killed) | `mutantSchemata=ready` | 725 | 50.2 s |
 | 1.0.0-RC-1 | 727 (all Killed) | `mutantSchemata=ready` | 725 | 78.9 s |
 
-- Mutant ids, states and phases were identical on both versions. Both runs are `incomplete` because of an unsupported `RecordDeclarationNode` in `Rivalry.kf`.
+- Mutant ids, states and phases were identical on both versions. Both runs were `incomplete` because `Rivalry.kf` declares a `record`; since 0.5.5, which supports it, the same scope is `complete` on both versions, with the same 727 kills.
 - With 0.5.3, a suite of this size gave `Method too large` and disabled the mode.
 - Gap: a single run each, without `scripts/measure-run` or a quiet machine, so the difference between the two Kof versions is not established. States with the option off were compared only on the synthetic project of `Run.kf`, not on SiFuture.
 

@@ -459,7 +459,7 @@ test "unsupported production forms and absent applicable operators stay inconclu
 
     try {
         for (var mode in listOf("unsupported", "none")) {
-            var source = "package src.math\nrecord Point(Int x)"
+            var source = "package src.math\ninterface Shape { Int area() }"
             if (mode == "none") { source = "package src.math\nString label(String prefix) { var text = prefix return text + \"!\" }" }
             assert(File(root + "/src/math/Calc.kf").writeText(source))
             var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/report.json")
@@ -3260,6 +3260,24 @@ test "mutant schemata stays ready when the generated test main exceeds the JVM m
         }
         runAssertEvidence(report.counts.killed == 1 && report.counts.survived == 1, json.encode(states))
         runAssertEvidence(json.encode(states) == json.encode(reference.states), json.encode(states) + "\nreference:\n" + json.encode(reference.states))
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "record methods and component defaults reach complete with the same states with and without mutant schemata", "mutant-schemata", "check-run-a" {
+    var root = runProjectCopy()
+    assert(File(root + "/src/math/Point.kf").writeText("package src.math\nrecord Point(Int x, Int y = 1 + 1, String name = \"p\") {\n    Int sum() { return x + y }\n    String label() { return name + \"!\" }\n    Bool near(Int limit) { return x < limit && y < limit }\n}\n"))
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Point\ntest \"point\" {\n    var point = Point(2, 3, \"q\")\n    assert(point.sum() == 5)\n    assert(point.label() == \"q!\")\n    assert(point.near(4))\n    assert(!point.near(3))\n}\ntest \"default\" { assert(Point(5).y() == 2) }\n"))
+    assert(File(root + "/scope.json").writeText("[\"src/math/Point.kf\"]\n"))
+    realKofConfig(root, hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
+    var runId = "5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c"
+    try {
+        var reference = runComparedSchemata(root, "off", runId)
+        runAssertEvidence(reference.exitCode == 1, reference.stdout)
+        runAssertEvidence(reference.stdout.contains("KofMut " + runId + ": complete"), reference.stdout)
+        mutantSchemata(root, "true")
+        var schemata = runComparedSchemata(root, "on", runId)
+        runAssertEvidence(schemata.exitCode == reference.exitCode, schemata.stdout)
+        runAssertEvidence(json.encode(schemata.states) == json.encode(reference.states) && schemata.states.size == 5, json.encode(schemata.states) + "\nreference:\n" + json.encode(reference.states))
     } finally { assert(Directory(root).delete()) }
 }
 

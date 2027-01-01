@@ -34,6 +34,8 @@ import dev.kof.compiler.MethodCallExpr
 import dev.kof.compiler.MethodDeclarationNode
 import dev.kof.compiler.NewArrayExpr
 import dev.kof.compiler.NewExpr
+import dev.kof.compiler.RecordComponentNode
+import dev.kof.compiler.RecordDeclarationNode
 import dev.kof.compiler.ReturnStmt
 import dev.kof.compiler.SwitchCase
 import dev.kof.compiler.SwitchExpr
@@ -330,6 +332,34 @@ class SchemataCollector {
         return text
     }
 
+    void collectTypeMembers(List<RecordComponentNode> components, List<AstNode> members, List<SchemataReplacement> sink) {
+        var outerFields = fieldBindings
+        fieldBindings = listOf()
+        var bindingStart = bindings.size
+        for (var component in components) {
+            measureAndCollect(component.initializer(), false, sink)
+            bindings.add(TextBinding(component.name(), component.type() == "String"))
+            fieldBindings.add(TextBinding(component.name(), component.type() == "String"))
+        }
+        var seed = 0
+        while (seed < members.size) {
+            var member = members.get(seed)
+            if (member instanceof FieldDeclarationNode) {
+                var field = member as FieldDeclarationNode
+                bindings.add(TextBinding(field.name(), field.type() == "String"))
+                fieldBindings.add(TextBinding(field.name(), field.type() == "String"))
+            }
+            seed++
+        }
+        var i = 0
+        while (i < members.size) {
+            measureAndCollect(members.get(i), false, sink)
+            i++
+        }
+        trimBindings(bindingStart)
+        fieldBindings = outerFields
+    }
+
     SchemataSpan? measureAndCollect(AstNode? node, Bool insideLogicalRoot, List<SchemataReplacement> sink) {
         if (node == null) { return null }
         if (node instanceof CompilationUnitNode) {
@@ -360,27 +390,12 @@ class SchemataCollector {
             return null
         }
         if (node instanceof ClassDeclarationNode) {
-            var declaration = node as ClassDeclarationNode
-            var outerFields = fieldBindings
-            fieldBindings = listOf()
-            var bindingStart = bindings.size
-            var seed = 0
-            while (seed < declaration.members().size()) {
-                var member = declaration.members().get(seed) as AstNode
-                if (member instanceof FieldDeclarationNode) {
-                    var field = member as FieldDeclarationNode
-                    bindings.add(TextBinding(field.name(), field.type() == "String"))
-                    fieldBindings.add(TextBinding(field.name(), field.type() == "String"))
-                }
-                seed++
-            }
-            var i = 0
-            while (i < declaration.members().size()) {
-                measureAndCollect(declaration.members().get(i) as AstNode, false, sink)
-                i++
-            }
-            trimBindings(bindingStart)
-            fieldBindings = outerFields
+            collectTypeMembers(listOf(), classMembers(node as ClassDeclarationNode), sink)
+            return null
+        }
+        if (node instanceof RecordDeclarationNode) {
+            var declaration = node as RecordDeclarationNode
+            collectTypeMembers(recordComponents(declaration), recordMembers(declaration), sink)
             return null
         }
         if (node instanceof EnumDeclarationNode) { return null }
