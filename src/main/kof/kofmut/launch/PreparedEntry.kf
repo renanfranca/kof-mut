@@ -51,7 +51,7 @@ Int preparedEvaluation(String[] arguments) {
         var installation = json.decode<CompatibilityInstallation>(compatibilityText(context + "/info.json"))
         work.version = installation.kof
         work.phase("capture")
-        if (installation.os != "linux" || !installation.embeddedJdk || installation.kof == "" || installation.kof != installation.compiler || installation.kof != installation.runtime || installation.kof != installation.stdlib) { throw "incoherent Kof installation; Linux with embedded JDK required" }
+        if (installation.os != "linux" || !installation.embeddedJdk || !coherentKofVersions(installation.kof, installation.compiler, installation.runtime, installation.stdlib)) { throw "incoherent Kof installation; Linux with embedded JDK required" }
         installation = CompatibilityInstallation(installation.kof, installation.compiler, installation.runtime, installation.stdlib, installation.os, installation.embeddedJdk, new java.io.File(installation.install).getCanonicalPath())
         var state = compatibilityText(context + "/compatibility-state").trim()
         var logs = ""

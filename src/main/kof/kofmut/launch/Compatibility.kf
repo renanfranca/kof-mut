@@ -30,6 +30,12 @@ record CompatibilityPackage(Int schemaVersion, String prefix, String id, List<Co
 record CompatibilityOwned(String id, String receiptHash)
 record CompatibilityOwner(Int schemaVersion, String prefix, List<CompatibilityOwned> releases)
 
+Bool coherentKofVersions(String kof, String compiler, String runtime, String stdlib) {
+    var phaseSeparator = kof.indexOf("-")
+    var base = if (phaseSeparator > 0) kof.substring(0, phaseSeparator) else kof
+    return kof != "" && compiler == runtime && runtime == stdlib && (compiler == kof || compiler == base)
+}
+
 String compatibilityText(String path) {
     var text = File(path).readText()
     if (text == null) { throw "cannot read " + path }
@@ -434,7 +440,7 @@ void compatibilityDispatch(String[] arguments) {
             version = installation.kof
             work.version = version
             work.phase("capture")
-            if (installation.os != "linux" || !installation.embeddedJdk || version == "" || version != installation.compiler || version != installation.runtime || version != installation.stdlib) { throw "incoherent Kof installation; Linux with embedded JDK required" }
+            if (installation.os != "linux" || !installation.embeddedJdk || !coherentKofVersions(installation.kof, installation.compiler, installation.runtime, installation.stdlib)) { throw "incoherent Kof installation; Linux with embedded JDK required" }
             installation = CompatibilityInstallation(version, installation.compiler, installation.runtime, installation.stdlib, installation.os, installation.embeddedJdk, new java.io.File(installation.install).getCanonicalPath())
             jar = new java.io.File(installation.install + "/lib/kof.jar").getCanonicalPath()
             java = new java.io.File(installation.install + "/jdk/bin/java").getCanonicalPath()

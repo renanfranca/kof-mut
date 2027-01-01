@@ -8,6 +8,7 @@ class CompatibilityContracts {
         var base = Files.createTempDirectory("kofmut-contracts-").toString()
         println("compatibility contract fixture: " + base)
         preparationLimits()
+        coherentVersions()
         var fixture = new CompatibilityFixture(base)
         contentIdentity(fixture)
         approvalDecision(fixture)
@@ -73,6 +74,29 @@ void preparationLimits() {
         assert(trial.contains(", 60000, 170000, true"), "expected: documented mutation trial limits")
     }
     println("PASS compatibility: launcher, bootstrap and preparation use the documented limits")
+}
+
+void coherentVersions() {
+    for (var version in listOf("0.7.0", "0.8.1", "1.0.0")) { assert(coherentKofVersions(version, version, version, version), "expected: equal versions are coherent") }
+    assert(coherentKofVersions("1.0.0-RC-1", "1.0.0", "1.0.0", "1.0.0"), "expected: a release candidate accepts components of its base version")
+    assert(coherentKofVersions("1.0.0-RC-1", "1.0.0-RC-1", "1.0.0-RC-1", "1.0.0-RC-1"), "expected: a release candidate accepts components that keep the phase")
+    assert(!coherentKofVersions("", "", "", ""), "expected: missing versions are refused")
+    assert(!coherentKofVersions("-RC-1", "", "", ""), "expected: a version without a base is refused")
+    assert(!coherentKofVersions("1.0.0", "1.0.0-RC-1", "1.0.0-RC-1", "1.0.0-RC-1"), "expected: a final version refuses candidate components")
+    assert(!coherentKofVersions("1.0.0-RC-1", "1.0.0-RC-2", "1.0.0-RC-2", "1.0.0-RC-2"), "expected: another candidate is refused")
+    assert(!coherentKofVersions("1.0.0-RC-1", "0.9.0", "1.0.0", "1.0.0"), "expected: another compiler is refused")
+    assert(!coherentKofVersions("1.0.0-RC-1", "1.0.0", "0.9.0", "1.0.0"), "expected: another runtime is refused")
+    assert(!coherentKofVersions("1.0.0-RC-1", "1.0.0", "1.0.0", "0.9.0"), "expected: another standard library is refused")
+    var declaration = "Bool coherentKofVersions("
+    var bootstrap = File("scripts/bootstrap/Launch.kf").readText()
+    var preparation = File("src/main/kof/kofmut/launch/Compatibility.kf").readText()
+    assert(bootstrap != null && preparation != null, "expected: version rule sources readable")
+    if (bootstrap != null && preparation != null) {
+        var start = preparation.indexOf(declaration)
+        var rule = preparation.substring(start, preparation.indexOf("\n}\n", start) + 3)
+        assert(bootstrap.contains(rule), "expected: bootstrap and preparation share the version rule")
+    }
+    println("PASS compatibility: a release candidate is coherent with components of its base version")
 }
 
 void contentIdentity(CompatibilityFixture fixture) {
