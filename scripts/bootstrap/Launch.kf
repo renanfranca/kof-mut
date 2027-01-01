@@ -119,12 +119,18 @@ void guardStatePath(String path) {
     }
 }
 
+Bool coherentKofVersions(String kof, String compiler, String runtime, String stdlib) {
+    var phaseSeparator = kof.indexOf("-")
+    var base = if (phaseSeparator > 0) kof.substring(0, phaseSeparator) else kof
+    return kof != "" && compiler == runtime && runtime == stdlib && (compiler == kof || compiler == base)
+}
+
 void prepare(String root, String kof, String mode, String context) {
     if (mode != "app" && mode != "contracts" && mode != "install" && mode != "management") { throw "unknown launch mode" }
     var raw = requiredText(context + "/info.json")
     var installation = json.decode<Installation>(raw)
     File(context + "/preparation-detail").writeText(installation.kof + "\0bootstrap\0" + context + "\0")
-    if (installation.kof == "" || installation.compiler != installation.kof || installation.runtime != installation.kof || installation.stdlib != installation.kof) { throw "incoherent Kof/compiler/runtime/stdlib versions" }
+    if (!coherentKofVersions(installation.kof, installation.compiler, installation.runtime, installation.stdlib)) { throw "incoherent Kof/compiler/runtime/stdlib versions" }
     if (installation.os != "linux" || !installation.embeddedJdk) { throw "this build requires the Linux distribution with its embedded JDK" }
     var distribution = new java.io.File(installation.install).getCanonicalPath()
     var jar = distribution + "/lib/kof.jar"

@@ -3218,6 +3218,66 @@ test "mutant schemata disables cleanly for lifecycle hooks and stays ready for n
     } finally { assert(Directory(root).delete()) }
 }
 
+void suiteWhoseGeneratedMainOverflows(String root) {
+    assert(File(root + "/src/math/Calc.kf").writeText("package src.math\nclass Calc {\n    Int sum(Int a, Int b) { return a + b }\n    Int unused(Int a, Int b) { return a + b }\n}\n"))
+    for (var file = 1; file <= 8; file++) {
+        var source = "import src.math.Calc\n"
+        for (var number = 1; number <= 250; number++) { source = source + "test \"file " + file + " case " + number + "\" { assert(new Calc().sum(2, 3) == 5) }\n" }
+        assert(File(root + "/tests/Bulk" + file + ".kf").writeText(source))
+    }
+}
+
+test "mutant schemata stays ready when the generated test main exceeds the JVM method limit", "mutant-schemata", "check-run-b" {
+    var root = runProjectCopy()
+    suiteWhoseGeneratedMainOverflows(root)
+    realKofConfig(root, hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
+    var original = reportText(root + "/kof-mut.json")
+    var runId = "4e5f6a7b-8c9d-4e0f-8a1b-2c3d4e5f6a7b"
+    try {
+        var reference = runComparedSchemata(root, "off", runId)
+        runAssertEvidence(reference.exitCode == 1 && reference.states.size == 2, reference.stdout + json.encode(reference.states))
+
+        warmTestCompiler(root, "true")
+        var warm = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports-warm", "--run-id", runId)
+        var warmLines = warmCompilerLines(warm.stdout)
+        runAssertEvidence(warmLines.size == 1 && warmLines.get(0).startsWith("warmTestCompiler=disabled: ") && warm.stdout.contains("Method too large"), "expected the fixture to overflow the generated main: " + warm.stdout + warm.stderr)
+        var warmStates: List<String> = listOf()
+        for (var mutant in readRun(reportPath(warm.stdout)).mutants) { warmStates.add(mutant.id + " " + mutant.status + " " + mutant.phase) }
+        runAssertEvidence(json.encode(warmStates) == json.encode(reference.states), json.encode(warmStates) + "\nreference:\n" + json.encode(reference.states))
+
+        assert(File(root + "/kof-mut.json").writeText(original))
+        mutantSchemata(root, "true")
+        var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports-schemata", "--run-id", runId)
+
+        runAssertEvidence(result.exitCode == 1, result.stdout + result.stderr)
+        runAssertEvidence(json.encode(mutantSchemataLines(result.stdout)) == "[\"mutantSchemata=ready\"]", result.stdout + result.stderr)
+        var report = readRun(reportPath(result.stdout))
+        var states: List<String> = listOf()
+        for (var mutant in report.mutants) {
+            states.add(mutant.id + " " + mutant.status + " " + mutant.phase)
+            if (mutant.status == "Killed") { runAssertEvidence(mutant.evidence.contains("mutant schemata") && mutant.evidence.contains("after 1 of 2001 tests; test: file 1 case 1"), mutant.evidence) }
+            if (mutant.status == "Survived") { runAssertEvidence(mutant.evidence.contains("-test.stdout"), mutant.evidence) }
+        }
+        runAssertEvidence(report.counts.killed == 1 && report.counts.survived == 1, json.encode(states))
+        runAssertEvidence(json.encode(states) == json.encode(reference.states), json.encode(states) + "\nreference:\n" + json.encode(reference.states))
+    } finally { assert(Directory(root).delete()) }
+}
+
+test "mutant schemata never runs a main declared by the test sources", "mutant-schemata", "check-run-c" {
+    var root = runProjectCopy()
+    assert(File(root + "/tests/Suite.kf").writeText("import src.math.Calc\nmain() { File(\"" + root + "/main-ran\").writeText(\"ran\") }\ntest \"sum contract\" { assert(new Calc().sum(2, 3) == 5) }\n"))
+    realKofConfig(root, hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())
+    mutantSchemata(root, "true")
+    try {
+        var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/reports")
+
+        runAssertEvidence(result.exitCode == 0, result.stdout + result.stderr)
+        runAssertEvidence(json.encode(mutantSchemataLines(result.stdout)) == "[\"mutantSchemata=ready\"]", result.stdout + result.stderr)
+        runAssertEvidence(readRun(reportPath(result.stdout)).mutants.get(0).evidence.contains("mutant schemata"), result.stdout)
+        assert(!File(root + "/main-ran").exists())
+    } finally { assert(Directory(root).delete()) }
+}
+
 test "mutant schemata takes precedence over warm test compiler and falls back to it when disabled", "mutant-schemata", "check-run-b" {
     var root = runProjectCopy()
     realKofConfig(root, hangProtectionCommandTimeoutMs(), hangProtectionBudgetMs())

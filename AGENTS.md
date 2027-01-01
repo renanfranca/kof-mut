@@ -18,4 +18,4 @@ Maintainer notes start at `.agent/README.md`: the current state, rewritten when 
 - Use synthetic fixtures. Keep logs in `.agent/tmp/`; do not copy private projects or credentials into this repository.
 - Maintain public documentation in English and Brazilian Portuguese. CLI identifiers and JSON fields are canonical and are not translated.
 - Use `GPL-3.0-only`. Do not bundle the Kof fat jar or its embedded JDK.
-- Do not create worktrees, subagents, commits, remotes or publications without explicit user instructions covering them.
+- Do not create worktrees, subagents, remotes or publications without explicit user instructions covering them.

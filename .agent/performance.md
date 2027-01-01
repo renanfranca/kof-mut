@@ -94,6 +94,17 @@ Measured on 2026-12-27 (KofMut `0.5.1` with grouping-paren fixes, per-file isola
 - `sifuture/game/` + `WorldScene.kf` killed `648/651` directly by `mutant schemata` (`schemataCompileMs` 5405 ms, `schemataPass0Ms` 382 ms); the only 3 fallbacks were `Rules.kf` static initializers (`368`, `662`, `729`).
 - Gap: `foreignCoreMax` was `1.50–2.51` (above `1.0`), so wall times are indicative while parity, kill breakdown and `mutantSchemata=ready` remain valid.
 
+Measured on 2027-01-01 (KofMut `0.5.4`, which compiles schemata without the generated test `main`) on a disposable copy of the SiFuture working tree over `071c3a0` with 717 tests and its own `kof-mut.json`, scope `sifuture/game/` (37 files), one `kof-mut run` per Kof:
+
+| Kof | Mutants | Status | Killed by `mutant schemata` | `durationMs` |
+| --- | ---: | --- | ---: | ---: |
+| 0.8.1 | 727 (all Killed) | `mutantSchemata=ready` | 725 | 50.2 s |
+| 1.0.0-RC-1 | 727 (all Killed) | `mutantSchemata=ready` | 725 | 78.9 s |
+
+- Mutant ids, states and phases were identical on both versions. Both runs are `incomplete` because of an unsupported `RecordDeclarationNode` in `Rivalry.kf`.
+- With 0.5.3, a suite of this size gave `Method too large` and disabled the mode.
+- Gap: a single run each, without `scripts/measure-run` or a quiet machine, so the difference between the two Kof versions is not established. States with the option off were compared only on the synthetic project of `Run.kf`, not on SiFuture.
+
 ## Identity check
 
 Every A, C and F run produced the same sorted `id<TAB>status<TAB>phase` list. On SiFuture `15f8f4a`, the sha256 of `states.tsv` from `scripts/measure-run` is:
