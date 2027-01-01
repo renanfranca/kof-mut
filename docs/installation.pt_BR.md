@@ -64,6 +64,8 @@ Pacotes com os fontes de runtime antigos precisam desta atualização do KofMut 
 
 Pacotes anteriores ao KofMut 0.3.1 não conseguem preparar o Kof 0.8.0 ou posterior: a preparação de compatibilidade falha antes de qualquer avaliação, e `kof-mut run` retorna 2. Execute novamente o instalador a partir de um checkout com o KofMut 0.3.1 ou posterior, usando o mesmo prefixo, conforme acima; o pacote atualizado passa então a preparar o Kof 0.8.x pelas mesmas verificações comportamentais.
 
+O KofMut é testado com o Kof 0.8.1 e o 1.0.0-RC-1. O suporte ao Kof 0.7.0 e anteriores terminou no KofMut 0.5.5. Outras versões, como a 0.9.0, não são testadas; o KofMut não recusa um Kof pelo número da versão, e a verificação de compatibilidade ainda decide se ele pode ser usado.
+
 Pacotes anteriores ao KofMut 0.5.4 recusam o Kof 1.0.0-RC-1 com `incoherent Kof/compiler/runtime/stdlib versions`, porque esse Kof declara os componentes como `1.0.0`. Atualize da mesma forma, a partir de um checkout com o KofMut 0.5.4 ou posterior.
 
 ## Adotar outro Kof
