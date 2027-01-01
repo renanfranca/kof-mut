@@ -181,7 +181,7 @@ SchemataCompileReply compileSchemataRequest(SchemataCompileRequest request) {
         var names = warmTestSources(request.testRoot)
         var sources = new ArrayList<Path>()
         for (var name in names) { sources.add(schemataPath(name)) }
-        var result = driver.compileForTestsSources(sources, schemataPath(request.output), Target.JVM, schemataPath(request.testRoot))
+        var result = driver.compileSources(sources, schemataPath(request.output), Target.JVM, schemataPath(request.testRoot))
         if (result.success()) {
             var mainClass = warmMainClass(request.output)
             if (mainClass == "") {
