@@ -27,7 +27,7 @@ void compatibilityFrontend() {
     var replacements = listOf("<=", "<", ">=", ">", "!=", "==", "false", "||", "true", "&&", "false", "-", "+", "/", "*")
     var ordered = orderedSites(directions.sites)
     for (var i = 0; i < ordered.size; i++) { assert(ordered.get(i).original == originals.get(i) && ordered.get(i).replacement == replacements.get(i), "direction contract") }
-    assert(scanSource("record Point(Int x)", "Unsupported.kf").limitations.size == 1, "unknown syntax must be explicit")
+    assert(scanSource("interface Shape { Int area() }", "Unsupported.kf").limitations.size == 1, "unknown syntax must be explicit")
     assert(scanSource("Int broken( {", "Broken.kf").errors.size > 0, "parser errors must be explicit")
     assert(scanSource("String broken() { return \"unterminated", "Lexical.kf").errors.size > 0, "lexer errors must be explicit")
     var fields = scanSource("class Labels { String value = \"x\" String show(Int value) { return this.value + value } Int sum(Int value) { return value + 1 } }", "Fields.kf")

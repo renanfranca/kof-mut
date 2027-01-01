@@ -136,13 +136,43 @@ controlFlowTraversal() {
 }
 
 unsupportedForms() {
-    var result = scanSource("record Point(Int x)", "Unsupported.kf")
+    var result = scanSource("interface Shape { Int area() }", "Unsupported.kf")
 
     assert(result.errors.size == 0)
     assert(result.limitations.size == 1)
-    assert(result.limitations.get(0).contains("RecordDeclarationNode"))
+    assert(result.limitations.get(0).contains("InterfaceDeclarationNode"))
     assert(result.sites.size == 0)
     println("PASS frontend: unsupported AST forms produce explicit limitations")
+}
+
+recordDeclarations() {
+    var plain = scanSource("record Point(Int x, Int y)", "Point.kf")
+    assert(plain.errors.size == 0 && plain.limitations.size == 0 && plain.sites.size == 0)
+
+    var source = "record Point(Int x, Int y = 1 + 1, String name = \"p\") { Int sum() { return x + y } String label(Int x) { return name + x } String own(Int name) { return this.name + name } } Int twice(Int name) { return name + name }"
+    var result = scanSource(source, "Point.kf")
+    assert(result.errors.size == 0)
+    assert(result.limitations.size == 0)
+    if (result.sites.size != 3) { println(result.sites); assert(false) }
+    assert(result.sites.get(0).offset == source.indexOf("+ 1"))
+    assert(result.sites.get(1).offset == source.indexOf("+ y"))
+    assert(result.sites.get(2).offset == source.lastIndexOf("+ name"))
+    println("PASS frontend: record components, defaults and methods are traversed without leaking component names")
+}
+
+schemataRewritesRecordMembersAndComponentDefaults() {
+    var source = "package sample\nrecord Point(Int x, Int y = 1 + 1, String name = \"p\") {\n    Bool near(Int limit) { return x < limit && y < limit }\n    String label() { return name + x }\n}\n"
+    var scan = scanSource(source, "Point.kf")
+    var result = rewriteSchemataSource(source, "Point.kf", 1, listOf())
+    assert(result.errors.size == 0)
+    assert(scan.sites.size == 4 && result.sites.size == 4)
+    var positions: List<Int> = listOf()
+    for (var site in result.sites) { positions.add(site.offset) }
+    for (var site in scan.sites) { assert(positions.contains(site.offset)) }
+    assert(result.rewritten.contains("name + x"))
+    var rescanned = scanSource(result.rewritten, "Point.kf")
+    assert(rescanned.errors.size == 0 && rescanned.limitations.size == 0)
+    println("PASS schemata: record methods and component defaults rewrite the same sites the frontend selects")
 }
 
 enumDeclarations() {
@@ -525,6 +555,8 @@ main() {
     unicodeLocations()
     frontendErrors()
     unsupportedForms()
+    recordDeclarations()
+    schemataRewritesRecordMembersAndComponentDefaults()
     enumDeclarations()
     missingSource()
     EvaluationContracts.run()

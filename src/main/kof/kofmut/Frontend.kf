@@ -40,6 +40,8 @@ import dev.kof.compiler.IdentifierExpr
 import dev.kof.compiler.LiteralExpr
 import dev.kof.compiler.LambdaExpr
 import dev.kof.compiler.MethodDeclarationNode
+import dev.kof.compiler.RecordComponentNode
+import dev.kof.compiler.RecordDeclarationNode
 import dev.kof.compiler.ReturnStmt
 import dev.kof.compiler.Token
 import dev.kof.compiler.VarDeclStmt
@@ -55,6 +57,24 @@ SourceScan scanFile(String file) {
     var source = File(file).readText()
     if (source != null) { return scanSource(source, file) }
     return SourceScan(listOf(), listOf(), listOf("Cannot read source file: " + file))
+}
+
+List<AstNode> classMembers(ClassDeclarationNode declaration) {
+    var members: List<AstNode> = listOf()
+    for (var i = 0; i < declaration.members().size(); i++) { members.add(declaration.members().get(i) as AstNode) }
+    return members
+}
+
+List<AstNode> recordMembers(RecordDeclarationNode declaration) {
+    var members: List<AstNode> = listOf()
+    for (var i = 0; i < declaration.members().size(); i++) { members.add(declaration.members().get(i) as AstNode) }
+    return members
+}
+
+List<RecordComponentNode> recordComponents(RecordDeclarationNode declaration) {
+    var components: List<RecordComponentNode> = listOf()
+    for (var i = 0; i < declaration.components().size(); i++) { components.add(declaration.components().get(i) as RecordComponentNode) }
+    return components
 }
 
 SourceScan scanSource(String source, String file) {
@@ -102,6 +122,34 @@ class SourceFrontend {
         tokens = sourceTokens
     }
 
+    void visitTypeMembers(List<RecordComponentNode> components, List<AstNode> members) {
+        var outerFields = fieldBindings
+        fieldBindings = listOf()
+        var bindingStart = bindings.size
+        for (var component in components) {
+            visit(component.initializer())
+            bindings.add(TextBinding(component.name(), component.type() == "String"))
+            fieldBindings.add(TextBinding(component.name(), component.type() == "String"))
+        }
+        var seed = 0
+        while (seed < members.size) {
+            var member = members.get(seed)
+            if (member instanceof FieldDeclarationNode) {
+                var field = member as FieldDeclarationNode
+                bindings.add(TextBinding(field.name(), field.type() == "String"))
+                fieldBindings.add(TextBinding(field.name(), field.type() == "String"))
+            }
+            seed++
+        }
+        var i = 0
+        while (i < members.size) {
+            visit(members.get(i))
+            i++
+        }
+        trimBindings(bindingStart)
+        fieldBindings = outerFields
+    }
+
     SourceExtent? visit(AstNode node) {
         if (node == null) { return null }
         var kind = node.getClass().getName()
@@ -133,27 +181,12 @@ class SourceFrontend {
             return null
         }
         if (node instanceof ClassDeclarationNode) {
-            var declaration = node as ClassDeclarationNode
-            var outerFields = fieldBindings
-            fieldBindings = listOf()
-            var bindingStart = bindings.size
-            var seed = 0
-            while (seed < declaration.members().size()) {
-                var member = declaration.members().get(seed) as AstNode
-                if (member instanceof FieldDeclarationNode) {
-                    var field = member as FieldDeclarationNode
-                    bindings.add(TextBinding(field.name(), field.type() == "String"))
-                    fieldBindings.add(TextBinding(field.name(), field.type() == "String"))
-                }
-                seed++
-            }
-            var i = 0
-            while (i < declaration.members().size()) {
-                visit(declaration.members().get(i) as AstNode)
-                i++
-            }
-            trimBindings(bindingStart)
-            fieldBindings = outerFields
+            visitTypeMembers(listOf(), classMembers(node as ClassDeclarationNode))
+            return null
+        }
+        if (node instanceof RecordDeclarationNode) {
+            var declaration = node as RecordDeclarationNode
+            visitTypeMembers(recordComponents(declaration), recordMembers(declaration))
             return null
         }
         if (node instanceof EnumDeclarationNode) { return null }
