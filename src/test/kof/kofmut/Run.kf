@@ -459,7 +459,7 @@ test "unsupported production forms and absent applicable operators stay inconclu
 
     try {
         for (var mode in listOf("unsupported", "none")) {
-            var source = "package src.math\nrecord Point(Int x)"
+            var source = "package src.math\ninterface Shape { Int area() }"
             if (mode == "none") { source = "package src.math\nString label(String prefix) { var text = prefix return text + \"!\" }" }
             assert(File(root + "/src/math/Calc.kf").writeText(source))
             var result = process.run("./bin/kof-mut", "run", "--project", root, "--files", root + "/scope.json", "--report-dir", root + "/report.json")
